@@ -155,7 +155,7 @@ The SDK clock code (`fsl_clock.c`, same mcux-sdk-ng tree, LPC54628 drivers) is t
 | 1 | Boot path | `examples/blinky_pac.rs` | flash it (with the user's OK) to prove the boot header, VTOR relocation and RTT |
 | 2 | **clocks** (`init(Config)`) | Zephyr `board.c`, SDK `fsl_clock.c`/`fsl_power.c` | voltage via `pac::POWER` |
 | 3 | **gpio** (+ `iocon` pin config) | embassy-nxp `src/gpio/lpc55.rs` | Output/Input/Flex/AnyPin, pin function mux for other drivers |
-| 4 | **time driver** (CTIMER done, untested; RIT after clocks) | embassy-nxp `src/time_driver/*.rs`, efm32xg-hal `src/timer_le/efemb.rs` | see "Time driver" |
+| 4 | **time driver** (CTIMER done, tested on the board; RIT after clocks) | embassy-nxp `src/time_driver/*.rs`, efm32xg-hal `src/timer_le/efemb.rs` | see "Time driver" |
 | 5 | **pint** (`ExtiInput`-style async wait) | embassy-nxp `src/pint.rs` | 8 slots, INPUTMUX.PINTSEL; IST write only in edge mode |
 | 6 | **usart** (Flexcomm) blocking + async | embassy-nxp `src/usart/lpc55.rs` | FC0 is the console |
 | 7 | **dma** | embassy-nxp `src/dma/lpc55.rs` | same IP; descriptor table 512-byte aligned; channel n<16 = Flexcomm n/2 |
@@ -211,26 +211,23 @@ checks it) comes after the clock code; MRT/UTICK/RTC maybe later.
 
 - Scaffold: compiles clean for all feature combos above.
 - **Boot header verified on the board (3 Dec 2026)** with `cargo run --release --example blinky_pac`: probe-rs
-  flashes and runs it, defmt over RTT works. Flash reads back the linker's header (checksum `0xDFFEBCFA`, ECRP
+  flashes and runs it, defmt over RTT works. Flash reads back the linker's header (checksum word depends on the build, e.g. `0xDFFE3CAA`; ECRP
   `0xFFFFFFFF`); after a plain `probe-rs reset` (boot ROM path, no debugger setting PC) VTOR = `0x200` and PIO1_12
   keeps toggling. The board no longer runs the Zephyr firmware (reflash it from the Zephyr repo when needed).
 - Features: `rt` (default), `memory-x`, `sram-all`, `embassy`, `defmt`, `log`, `time-driver-ctimer0..4` (+ internal `_time-driver`).
-- Time driver: written, builds clean; **not yet run on the board**.
-- The board currently runs the 160 KB `sram-all` blinky test build (harmless; the next `cargo run` replaces it).
+- **Time driver tested on the board (3 Dec 2026)**, FRO 12 MHz boot clocks:
+  - `embassy_blinky` on CTIMER0 (AHB path): 500 ms timer = 500 033 us by the driver and by DWT, every period.
+  - `embassy_blinky` on CTIMER4 (async bridge, FRO 12 MHz): 500 036 us by both.
+  - `time_driver_wrap` on CTIMER4: timers across 2^31, 2^32 and 3*2^31 fire 43 us late, `now()` stays monotonic
+    (~4286 reads / 10 ms), spin-only wrap to `0x2_0000_1f46` OK; ends "all passed".
+- The board currently runs `time_driver_wrap` (harmless; the next `cargo run` replaces it).
 
 ## Next steps (for the next session)
 
-1. **Test the time driver on the board** (ask the user before flashing; they approve flashes one batch at a time):
-   - `cargo run --release --example embassy_blinky --features embassy,time-driver-ctimer0` (AHB-clocked path):
-     the two logged durations (driver vs DWT cycle counter) must agree, ~500 000 us.
-   - the same with `time-driver-ctimer4` (async bridge + FRO 12 MHz path).
-   - `cargo run --release --example time_driver_wrap --features embassy,time-driver-ctimer4`: must end with
-     "all passed".
-   - Then mark the time driver tested here, and in `rust-embassy.md`.
-2. **Clocks** (`init(Config)`): see "Clocks" above. Sets `clocks` frequencies (so the CTIMER prescaler follows);
+1. **Clocks** (`init(Config)`): see "Clocks" above. Sets `clocks` frequencies (so the CTIMER prescaler follows);
    then the RIT time driver.
-3. **GPIO** (Output/Input/Flex/AnyPin + IOCON), replacing the examples' raw PAC LED code (`examples/common/mod.rs`).
-4. Remaining open questions below; the rest of the driver plan.
+2. **GPIO** (Output/Input/Flex/AnyPin + IOCON), replacing the examples' raw PAC LED code (`examples/common/mod.rs`).
+3. Remaining open questions below; the rest of the driver plan.
 
 Conventions that came up while scaffolding:
 - In `const` contexts use `core::assert!`: the crate-wide `assert!` from `fmt.rs` is defmt's, which isn't const.
