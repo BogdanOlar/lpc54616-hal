@@ -24,6 +24,7 @@ HAL for the **NXP LPC54616** (Cortex-M4F, 180 MHz max) on top of the user's own 
 | Interrupts | **`bind_interrupts!`** (embassy typelevel interrupts, `embassy-hal-internal::interrupt_mod!`). The app owns every vector; drivers take `impl Binding<Irq, InterruptHandler<T>>`. The HAL never defines an `#[interrupt]` itself, except the time driver's when its feature is on. Stand-alone users can write their own handler for any vector. |
 | Driver API | **Embassy-style runtime**, not typestate: `Output::new(p.PIO1_12, Level::Low, …)`, `Input`, `Flex`, `AnyPin` holding a `u8` n = port*32 + pin (the PAC's flat `iocon.pin(n)` / `gpio.b(n)` index). Drivers take `Peri<'d, T>`; instance traits sealed; `impl_*!` macros per instance, invoked from `chip.rs`. |
 | Clocks | **`init(Config)`** sets up clocks (main clock, PLL, voltage, flash wait states) and stores the resulting frequencies in a global that drivers read. `Config::default()` = leave the boot ROM state (FRO 12 MHz). |
+| Flexcomm singletons (3 Dec 2026) | **One `FLEXCOMMn` per interface (n = 0..8), as embassy-imxrt** (same Flexcomm IP; embassy-nrf's `TWISPI0` and embassy-stm32's I2S-on-`SPIx` are the same idea). Every function's driver takes it: `Usart::new(p.FLEXCOMM0, …)`, `usart::Instance for FLEXCOMM0`; `i2s::Instance` only for FLEXCOMM6/7. Using one Flexcomm twice doesn't compile. Deliberately **not** embassy-nxp LPC55's per-function `USARTn`/`SPIn` (those come from its PAC metadata generator, and let two drivers share a Flexcomm). FC9 exists in silicon but has no pins on the LQFP100 (data sheet table 2: 9 Flexcomms), so no singleton. `USB1` = PAC `USBHSD`. |
 
 Not decided yet: see "Open questions".
 
@@ -250,8 +251,6 @@ checks it) comes after the clock code; MRT/UTICK/RTC maybe later.
 
 ## Open questions
 
-- `PeripheralType` singletons: one `FLEXCOMMn` per Flexcomm (current) vs embassy-nxp LPC55's per-function
-  `USARTn`/`SPIn`…; `USB1` = PAC `USBHSD` (UM/IRQ name). Revisit with the first Flexcomm driver.
 - Firmware crate location: own repo next to this one (assumed), depending on this HAL by path.
 
 ## State (3 Dec 2026)

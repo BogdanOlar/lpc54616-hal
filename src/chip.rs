@@ -31,9 +31,12 @@ embassy_hal_internal::peripherals! {
     DMA0_CH16, DMA0_CH17, DMA0_CH18, DMA0_CH19, DMA0_CH20, DMA0_CH21, DMA0_CH22, DMA0_CH23,
     DMA0_CH24, DMA0_CH25, DMA0_CH26, DMA0_CH27, DMA0_CH28, DMA0_CH29,
 
-    // Flexcomm: one singleton per interface, whichever function (USART/SPI/I2C/I2S) a driver gives it.
+    // Flexcomm: one singleton per interface, which every function's driver (USART, SPI, I2C, I2S) takes, as in
+    // embassy-imxrt: a Flexcomm can only do one function at a time (PSELID), so the types make that exclusive.
+    // The silicon has 10 Flexcomms, but the LQFP100 has 9 (data sheet table 2): Flexcomm 9's signals are all on
+    // ports 2..4, which this package doesn't bond out, so it has no singleton.
     FLEXCOMM0, FLEXCOMM1, FLEXCOMM2, FLEXCOMM3, FLEXCOMM4,
-    FLEXCOMM5, FLEXCOMM6, FLEXCOMM7, FLEXCOMM8, FLEXCOMM9,
+    FLEXCOMM5, FLEXCOMM6, FLEXCOMM7, FLEXCOMM8,
 
     // Timers.
     // The time driver's timer is the HAL's, not the application's.
