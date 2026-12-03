@@ -187,26 +187,28 @@ const fn encode_m(m: u32) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    // `core::` because inside the HAL the bare macros are `fmt.rs`'s (defmt's with the `defmt` feature), which don't
+    // take inline format arguments like `{m}`. Compiled on its own (`rustc --test`), the file has no `fmt.rs`.
     use super::*;
 
     /// Expected values from the SDK's own `CLOCK_GetPllConfigInternal` (built with gcc on the host).
     #[test]
     fn board_180mhz_from_12mhz_crystal() {
         let d = find(12_000_000, 180_000_000).unwrap();
-        assert_eq!(d, PllDividers { n: 1, m: 15, p: 1 });
-        assert_eq!(d.fout(12_000_000), 180_000_000);
+        core::assert_eq!(d, PllDividers { n: 1, m: 15, p: 1 });
+        core::assert_eq!(d.fout(12_000_000), 180_000_000);
         let r = d.regs();
-        assert_eq!(r.ctrl, (8 << 10) | (16 << 4) | (1 << 19));
-        assert_eq!(r.ndec, 0x302);
-        assert_eq!(r.pdec, 0x62);
+        core::assert_eq!(r.ctrl, (8 << 10) | (16 << 4) | (1 << 19));
+        core::assert_eq!(r.ndec, 0x302);
+        core::assert_eq!(r.pdec, 0x62);
     }
 
     #[test]
     fn avoids_p_2_and_4() {
         for fout in (4_000_000..=550_000_000u32).step_by(1_000_000) {
             if let Ok(d) = find(12_000_000, fout) {
-                assert!(d.p != 2 && d.p != 4, "{fout}: {d:?}");
-                assert_eq!(d.fout(12_000_000), fout);
+                core::assert!(d.p != 2 && d.p != 4, "{fout}: {d:?}");
+                core::assert_eq!(d.fout(12_000_000), fout);
             }
         }
     }
@@ -215,21 +217,21 @@ mod tests {
     fn encodings_are_bijective() {
         let mut seen = std::collections::HashSet::new();
         for m in 1..=M_MAX as u32 {
-            assert!(seen.insert(encode_m(m)), "M {m}");
+            core::assert!(seen.insert(encode_m(m)), "M {m}");
         }
         let mut seen = std::collections::HashSet::new();
         for n in 1..=N_MAX {
-            assert!(seen.insert(encode_n(n)), "N {n}");
+            core::assert!(seen.insert(encode_n(n)), "N {n}");
         }
         let mut seen = std::collections::HashSet::new();
         for p in 0..=P_MAX {
-            assert!(seen.insert(encode_p(p)), "P {p}");
+            core::assert!(seen.insert(encode_p(p)), "P {p}");
         }
     }
 
     #[test]
     fn rejects() {
-        assert_eq!(find(10_000, 180_000_000), Err(PllError::InputOutOfRange));
-        assert_eq!(find(12_000_000, 180_000_001), Err(PllError::NoExactSetting));
+        core::assert_eq!(find(10_000, 180_000_000), Err(PllError::InputOutOfRange));
+        core::assert_eq!(find(12_000_000, 180_000_001), Err(PllError::NoExactSetting));
     }
 }
