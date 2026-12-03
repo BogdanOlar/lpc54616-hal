@@ -1,4 +1,5 @@
-/* LPC54616J512 memory map (UM10912 ch. 2, tables 3 and 4). */
+/* LPC54616 memory map (UM10912 ch. 2, tables 3 and 4). Written for the 512 KB parts: build.rs sets the FLASH length
+   for the chip feature (256K for lpc54616j256et180). */
 MEMORY
 {
   /* Boot header built by lpc54616-boot.x: vector checksum and ECRP = 0xFFFFFFFF. Must be at 0x0, and FLASH must
@@ -9,7 +10,7 @@ MEMORY
   /* SRAM0 (64 KB) + SRAM1 (32 KB), both clocked out of reset (AHBCLKCTRL0 = 0x18B). SRAM2 and SRAM3 follow
      contiguously (0x20018000, 0x20020000; 32 KB each) but are not clocked: for all 160 KB, set LENGTH = 160K and turn
      on the HAL's `sram-all` feature (its __pre_init clocks them before RAM is used). The link fails if RAM reaches
-     past 96 KB with no __pre_init. */
+     past 96 KB with no __pre_init. The 136 KB parts (lpc54616j256et180) have no SRAM2/3: 96K is all there is. */
   RAM         : ORIGIN = 0x20000000, LENGTH = 96K
 
   /* Not used by this crate (yet):

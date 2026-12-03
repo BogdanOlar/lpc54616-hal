@@ -46,17 +46,35 @@ embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executo
 embassy-time = { version = "0.5.1", features = ["defmt"] }
 
 [features]
-default = ["rt"]
+default = ["rt", "lpc54616j512bd100"]
+
+#! ### Chip (exactly one)
+#! The part number sets the pins (`Peripherals`), Flexcomm 9 and the flash size in `memory.x` (data sheet table 2).
+#! The two 100-pin packages share one pin set. `lpc54616j512bd100` (the Waveshare USB-CAN-FD-B's chip) is a default
+#! feature: for another chip, use `default-features = false` and add `rt` back. Only the LQFP100 has been run on
+#! hardware; the others are built from the data sheet.
+
+## LQFP100, 512 KB flash, 200 KB SRAM: ports 0..1 (64 pins), 9 Flexcomms.
+lpc54616j512bd100 = []
+## TFBGA100, 512 KB flash, 200 KB SRAM: same pins as the LQFP100.
+lpc54616j512et100 = []
+## TFBGA180, **256 KB flash, 136 KB SRAM** (no SRAM2/3, so no `sram-all`): ports 0..3 and PIO4_0..16 (145 pins),
+## 10 Flexcomms.
+lpc54616j256et180 = []
+## LQFP208, 512 KB flash, 200 KB SRAM: ports 0..4 and PIO5_0..10 (171 pins), 10 Flexcomms.
+lpc54616j512bd208 = []
+
+#! ### Runtime and linking
 ## Interrupt vector table and runtime (`cortex-m-rt`), with the LPC546xx boot header (`lpc54616-boot.x`, which
 ## the link then requires). Turn off only for a firmware that brings its own vector table and boot header.
 rt = ["dep:cortex-m-rt", "lpc54616-pac/rt"]
-## Put this crate's `memory.x` (boot header, 512 KB flash, SRAM0 + SRAM1 96 KB) on the linker search path for dependents.
+## Put this crate's `memory.x` (boot header, the chip's flash, SRAM0 + SRAM1 96 KB) on the linker search path for dependents.
 ## The examples always get it. Leave it off when the firmware ships its own `memory.x` (SRAMX, SRAM1-3, USB RAM).
 memory-x = []
 ## Provide a `__pre_init` that clocks SRAM2 and SRAM3 (`0x2001_8000..0x2002_8000`) before anything touches RAM, so a
 ## `memory.x` can use all 160 KB of SRAM0-3. Without it only SRAM0 + SRAM1 (96 KB) are usable, and the link fails if
 ## RAM reaches further with no `__pre_init` at all. Only one `__pre_init` can exist: a firmware that needs its own
-## leaves this off and enables the banks there (see `src/sram.rs`).
+## leaves this off and enables the banks there (see `src/sram.rs`). Not for `lpc54616j256et180`, which has no SRAM2/3.
 sram-all = ["rt"]
 ## Make the PIO0_11 (SWCLK) and PIO0_12 (SWDIO) singletons available, so they can be used as GPIO or for another
 ## function. Doing so cuts off the debugger (recover by holding ISP low at reset): without this feature they are

@@ -1,25 +1,56 @@
-//! Peripheral singletons and interrupts of the LPC54616J512BD100 (LQFP100).
+//! Peripheral singletons and interrupts of the LPC54616, for the package the chip feature selects.
 //!
 //! Written by hand from the PAC (`lpc54616_pac::Interrupt`, the peripheral constants) and the data sheet's pin table.
+//! The cfgs `pins_180`, `pins_208` and `flexcomm9` come from `build.rs`.
 //! This must stay the last module in `lib.rs` once drivers add `impl_*!` macros that it invokes.
 
 // `interrupt_mod!` documents the `Binding` unsafe trait without a `# Safety` heading.
 #![allow(clippy::missing_safety_doc)]
 
 embassy_hal_internal::peripherals! {
-    // GPIO: ports 0 and 1 are all the LQFP100 has (data sheet table 4), and all 64 pins are bonded out.
+    // GPIO pins of the chip's package (data sheet table 4): the 100-pin packages have ports 0 and 1 (64 pins), the
+    // TFBGA180 adds ports 2 and 3 and PIO4_0..16 (`pins_180`), the LQFP208 also PIO4_17..31 and PIO5_0..10
+    // (`pins_208`). Every pin of a port range is bonded out.
     // PIO0_11/PIO0_12 are SWCLK/SWDIO: only with `swd-pins-as-gpio`.
     PIO0_0, PIO0_1, PIO0_2, PIO0_3, PIO0_4, PIO0_5, PIO0_6, PIO0_7,
     PIO0_8, PIO0_9, PIO0_10,
     #[cfg(feature = "swd-pins-as-gpio")] PIO0_11,
     #[cfg(feature = "swd-pins-as-gpio")] PIO0_12,
-    PIO0_13, PIO0_14, PIO0_15,
-    PIO0_16, PIO0_17, PIO0_18, PIO0_19, PIO0_20, PIO0_21, PIO0_22, PIO0_23,
-    PIO0_24, PIO0_25, PIO0_26, PIO0_27, PIO0_28, PIO0_29, PIO0_30, PIO0_31,
+    PIO0_13, PIO0_14, PIO0_15, PIO0_16, PIO0_17, PIO0_18, PIO0_19, PIO0_20,
+    PIO0_21, PIO0_22, PIO0_23, PIO0_24, PIO0_25, PIO0_26, PIO0_27, PIO0_28,
+    PIO0_29, PIO0_30, PIO0_31,
     PIO1_0, PIO1_1, PIO1_2, PIO1_3, PIO1_4, PIO1_5, PIO1_6, PIO1_7,
     PIO1_8, PIO1_9, PIO1_10, PIO1_11, PIO1_12, PIO1_13, PIO1_14, PIO1_15,
     PIO1_16, PIO1_17, PIO1_18, PIO1_19, PIO1_20, PIO1_21, PIO1_22, PIO1_23,
     PIO1_24, PIO1_25, PIO1_26, PIO1_27, PIO1_28, PIO1_29, PIO1_30, PIO1_31,
+    #[cfg(pins_180)] PIO2_0, #[cfg(pins_180)] PIO2_1, #[cfg(pins_180)] PIO2_2, #[cfg(pins_180)] PIO2_3,
+    #[cfg(pins_180)] PIO2_4, #[cfg(pins_180)] PIO2_5, #[cfg(pins_180)] PIO2_6, #[cfg(pins_180)] PIO2_7,
+    #[cfg(pins_180)] PIO2_8, #[cfg(pins_180)] PIO2_9, #[cfg(pins_180)] PIO2_10, #[cfg(pins_180)] PIO2_11,
+    #[cfg(pins_180)] PIO2_12, #[cfg(pins_180)] PIO2_13, #[cfg(pins_180)] PIO2_14, #[cfg(pins_180)] PIO2_15,
+    #[cfg(pins_180)] PIO2_16, #[cfg(pins_180)] PIO2_17, #[cfg(pins_180)] PIO2_18, #[cfg(pins_180)] PIO2_19,
+    #[cfg(pins_180)] PIO2_20, #[cfg(pins_180)] PIO2_21, #[cfg(pins_180)] PIO2_22, #[cfg(pins_180)] PIO2_23,
+    #[cfg(pins_180)] PIO2_24, #[cfg(pins_180)] PIO2_25, #[cfg(pins_180)] PIO2_26, #[cfg(pins_180)] PIO2_27,
+    #[cfg(pins_180)] PIO2_28, #[cfg(pins_180)] PIO2_29, #[cfg(pins_180)] PIO2_30, #[cfg(pins_180)] PIO2_31,
+    #[cfg(pins_180)] PIO3_0, #[cfg(pins_180)] PIO3_1, #[cfg(pins_180)] PIO3_2, #[cfg(pins_180)] PIO3_3,
+    #[cfg(pins_180)] PIO3_4, #[cfg(pins_180)] PIO3_5, #[cfg(pins_180)] PIO3_6, #[cfg(pins_180)] PIO3_7,
+    #[cfg(pins_180)] PIO3_8, #[cfg(pins_180)] PIO3_9, #[cfg(pins_180)] PIO3_10, #[cfg(pins_180)] PIO3_11,
+    #[cfg(pins_180)] PIO3_12, #[cfg(pins_180)] PIO3_13, #[cfg(pins_180)] PIO3_14, #[cfg(pins_180)] PIO3_15,
+    #[cfg(pins_180)] PIO3_16, #[cfg(pins_180)] PIO3_17, #[cfg(pins_180)] PIO3_18, #[cfg(pins_180)] PIO3_19,
+    #[cfg(pins_180)] PIO3_20, #[cfg(pins_180)] PIO3_21, #[cfg(pins_180)] PIO3_22, #[cfg(pins_180)] PIO3_23,
+    #[cfg(pins_180)] PIO3_24, #[cfg(pins_180)] PIO3_25, #[cfg(pins_180)] PIO3_26, #[cfg(pins_180)] PIO3_27,
+    #[cfg(pins_180)] PIO3_28, #[cfg(pins_180)] PIO3_29, #[cfg(pins_180)] PIO3_30, #[cfg(pins_180)] PIO3_31,
+    #[cfg(pins_180)] PIO4_0, #[cfg(pins_180)] PIO4_1, #[cfg(pins_180)] PIO4_2, #[cfg(pins_180)] PIO4_3,
+    #[cfg(pins_180)] PIO4_4, #[cfg(pins_180)] PIO4_5, #[cfg(pins_180)] PIO4_6, #[cfg(pins_180)] PIO4_7,
+    #[cfg(pins_180)] PIO4_8, #[cfg(pins_180)] PIO4_9, #[cfg(pins_180)] PIO4_10, #[cfg(pins_180)] PIO4_11,
+    #[cfg(pins_180)] PIO4_12, #[cfg(pins_180)] PIO4_13, #[cfg(pins_180)] PIO4_14, #[cfg(pins_180)] PIO4_15,
+    #[cfg(pins_180)] PIO4_16,
+    #[cfg(pins_208)] PIO4_17, #[cfg(pins_208)] PIO4_18, #[cfg(pins_208)] PIO4_19, #[cfg(pins_208)] PIO4_20,
+    #[cfg(pins_208)] PIO4_21, #[cfg(pins_208)] PIO4_22, #[cfg(pins_208)] PIO4_23, #[cfg(pins_208)] PIO4_24,
+    #[cfg(pins_208)] PIO4_25, #[cfg(pins_208)] PIO4_26, #[cfg(pins_208)] PIO4_27, #[cfg(pins_208)] PIO4_28,
+    #[cfg(pins_208)] PIO4_29, #[cfg(pins_208)] PIO4_30, #[cfg(pins_208)] PIO4_31, #[cfg(pins_208)] PIO5_0,
+    #[cfg(pins_208)] PIO5_1, #[cfg(pins_208)] PIO5_2, #[cfg(pins_208)] PIO5_3, #[cfg(pins_208)] PIO5_4,
+    #[cfg(pins_208)] PIO5_5, #[cfg(pins_208)] PIO5_6, #[cfg(pins_208)] PIO5_7, #[cfg(pins_208)] PIO5_8,
+    #[cfg(pins_208)] PIO5_9, #[cfg(pins_208)] PIO5_10,
 
     // Pin interrupt slots (PINT, 8) and group interrupts.
     PINT0, PINT1, PINT2, PINT3, PINT4, PINT5, PINT6, PINT7,
@@ -33,10 +64,11 @@ embassy_hal_internal::peripherals! {
 
     // Flexcomm: one singleton per interface, which every function's driver (USART, SPI, I2C, I2S) takes, as in
     // embassy-imxrt: a Flexcomm can only do one function at a time (PSELID), so the types make that exclusive.
-    // The silicon has 10 Flexcomms, but the LQFP100 has 9 (data sheet table 2): Flexcomm 9's signals are all on
-    // ports 2..4, which this package doesn't bond out, so it has no singleton.
+    // The 100-pin packages have 9 (data sheet table 2): Flexcomm 9's signals are all on ports 2..4, which they don't
+    // bond out, so FLEXCOMM9 exists only with `flexcomm9` (the 180- and 208-pin packages).
     FLEXCOMM0, FLEXCOMM1, FLEXCOMM2, FLEXCOMM3, FLEXCOMM4,
     FLEXCOMM5, FLEXCOMM6, FLEXCOMM7, FLEXCOMM8,
+    #[cfg(flexcomm9)] FLEXCOMM9,
 
     // Timers.
     // The time driver's timer is the HAL's, not the application's.
@@ -180,3 +212,217 @@ impl_pin!(PIO1_28, 1, 28);
 impl_pin!(PIO1_29, 1, 29);
 impl_pin!(PIO1_30, 1, 30);
 impl_pin!(PIO1_31, 1, 31);
+#[cfg(pins_180)]
+impl_pin!(PIO2_0, 2, 0);
+#[cfg(pins_180)]
+impl_pin!(PIO2_1, 2, 1);
+#[cfg(pins_180)]
+impl_pin!(PIO2_2, 2, 2);
+#[cfg(pins_180)]
+impl_pin!(PIO2_3, 2, 3);
+#[cfg(pins_180)]
+impl_pin!(PIO2_4, 2, 4);
+#[cfg(pins_180)]
+impl_pin!(PIO2_5, 2, 5);
+#[cfg(pins_180)]
+impl_pin!(PIO2_6, 2, 6);
+#[cfg(pins_180)]
+impl_pin!(PIO2_7, 2, 7);
+#[cfg(pins_180)]
+impl_pin!(PIO2_8, 2, 8);
+#[cfg(pins_180)]
+impl_pin!(PIO2_9, 2, 9);
+#[cfg(pins_180)]
+impl_pin!(PIO2_10, 2, 10);
+#[cfg(pins_180)]
+impl_pin!(PIO2_11, 2, 11);
+#[cfg(pins_180)]
+impl_pin!(PIO2_12, 2, 12);
+#[cfg(pins_180)]
+impl_pin!(PIO2_13, 2, 13);
+#[cfg(pins_180)]
+impl_pin!(PIO2_14, 2, 14);
+#[cfg(pins_180)]
+impl_pin!(PIO2_15, 2, 15);
+#[cfg(pins_180)]
+impl_pin!(PIO2_16, 2, 16);
+#[cfg(pins_180)]
+impl_pin!(PIO2_17, 2, 17);
+#[cfg(pins_180)]
+impl_pin!(PIO2_18, 2, 18);
+#[cfg(pins_180)]
+impl_pin!(PIO2_19, 2, 19);
+#[cfg(pins_180)]
+impl_pin!(PIO2_20, 2, 20);
+#[cfg(pins_180)]
+impl_pin!(PIO2_21, 2, 21);
+#[cfg(pins_180)]
+impl_pin!(PIO2_22, 2, 22);
+#[cfg(pins_180)]
+impl_pin!(PIO2_23, 2, 23);
+#[cfg(pins_180)]
+impl_pin!(PIO2_24, 2, 24);
+#[cfg(pins_180)]
+impl_pin!(PIO2_25, 2, 25);
+#[cfg(pins_180)]
+impl_pin!(PIO2_26, 2, 26);
+#[cfg(pins_180)]
+impl_pin!(PIO2_27, 2, 27);
+#[cfg(pins_180)]
+impl_pin!(PIO2_28, 2, 28);
+#[cfg(pins_180)]
+impl_pin!(PIO2_29, 2, 29);
+#[cfg(pins_180)]
+impl_pin!(PIO2_30, 2, 30);
+#[cfg(pins_180)]
+impl_pin!(PIO2_31, 2, 31);
+#[cfg(pins_180)]
+impl_pin!(PIO3_0, 3, 0);
+#[cfg(pins_180)]
+impl_pin!(PIO3_1, 3, 1);
+#[cfg(pins_180)]
+impl_pin!(PIO3_2, 3, 2);
+#[cfg(pins_180)]
+impl_pin!(PIO3_3, 3, 3);
+#[cfg(pins_180)]
+impl_pin!(PIO3_4, 3, 4);
+#[cfg(pins_180)]
+impl_pin!(PIO3_5, 3, 5);
+#[cfg(pins_180)]
+impl_pin!(PIO3_6, 3, 6);
+#[cfg(pins_180)]
+impl_pin!(PIO3_7, 3, 7);
+#[cfg(pins_180)]
+impl_pin!(PIO3_8, 3, 8);
+#[cfg(pins_180)]
+impl_pin!(PIO3_9, 3, 9);
+#[cfg(pins_180)]
+impl_pin!(PIO3_10, 3, 10);
+#[cfg(pins_180)]
+impl_pin!(PIO3_11, 3, 11);
+#[cfg(pins_180)]
+impl_pin!(PIO3_12, 3, 12);
+#[cfg(pins_180)]
+impl_pin!(PIO3_13, 3, 13);
+#[cfg(pins_180)]
+impl_pin!(PIO3_14, 3, 14);
+#[cfg(pins_180)]
+impl_pin!(PIO3_15, 3, 15);
+#[cfg(pins_180)]
+impl_pin!(PIO3_16, 3, 16);
+#[cfg(pins_180)]
+impl_pin!(PIO3_17, 3, 17);
+#[cfg(pins_180)]
+impl_pin!(PIO3_18, 3, 18);
+#[cfg(pins_180)]
+impl_pin!(PIO3_19, 3, 19);
+#[cfg(pins_180)]
+impl_pin!(PIO3_20, 3, 20);
+#[cfg(pins_180)]
+impl_pin!(PIO3_21, 3, 21);
+#[cfg(pins_180)]
+impl_pin!(PIO3_22, 3, 22);
+#[cfg(pins_180)]
+impl_pin!(PIO3_23, 3, 23);
+#[cfg(pins_180)]
+impl_pin!(PIO3_24, 3, 24);
+#[cfg(pins_180)]
+impl_pin!(PIO3_25, 3, 25);
+#[cfg(pins_180)]
+impl_pin!(PIO3_26, 3, 26);
+#[cfg(pins_180)]
+impl_pin!(PIO3_27, 3, 27);
+#[cfg(pins_180)]
+impl_pin!(PIO3_28, 3, 28);
+#[cfg(pins_180)]
+impl_pin!(PIO3_29, 3, 29);
+#[cfg(pins_180)]
+impl_pin!(PIO3_30, 3, 30);
+#[cfg(pins_180)]
+impl_pin!(PIO3_31, 3, 31);
+#[cfg(pins_180)]
+impl_pin!(PIO4_0, 4, 0);
+#[cfg(pins_180)]
+impl_pin!(PIO4_1, 4, 1);
+#[cfg(pins_180)]
+impl_pin!(PIO4_2, 4, 2);
+#[cfg(pins_180)]
+impl_pin!(PIO4_3, 4, 3);
+#[cfg(pins_180)]
+impl_pin!(PIO4_4, 4, 4);
+#[cfg(pins_180)]
+impl_pin!(PIO4_5, 4, 5);
+#[cfg(pins_180)]
+impl_pin!(PIO4_6, 4, 6);
+#[cfg(pins_180)]
+impl_pin!(PIO4_7, 4, 7);
+#[cfg(pins_180)]
+impl_pin!(PIO4_8, 4, 8);
+#[cfg(pins_180)]
+impl_pin!(PIO4_9, 4, 9);
+#[cfg(pins_180)]
+impl_pin!(PIO4_10, 4, 10);
+#[cfg(pins_180)]
+impl_pin!(PIO4_11, 4, 11);
+#[cfg(pins_180)]
+impl_pin!(PIO4_12, 4, 12);
+#[cfg(pins_180)]
+impl_pin!(PIO4_13, 4, 13);
+#[cfg(pins_180)]
+impl_pin!(PIO4_14, 4, 14);
+#[cfg(pins_180)]
+impl_pin!(PIO4_15, 4, 15);
+#[cfg(pins_180)]
+impl_pin!(PIO4_16, 4, 16);
+#[cfg(pins_208)]
+impl_pin!(PIO4_17, 4, 17);
+#[cfg(pins_208)]
+impl_pin!(PIO4_18, 4, 18);
+#[cfg(pins_208)]
+impl_pin!(PIO4_19, 4, 19);
+#[cfg(pins_208)]
+impl_pin!(PIO4_20, 4, 20);
+#[cfg(pins_208)]
+impl_pin!(PIO4_21, 4, 21);
+#[cfg(pins_208)]
+impl_pin!(PIO4_22, 4, 22);
+#[cfg(pins_208)]
+impl_pin!(PIO4_23, 4, 23);
+#[cfg(pins_208)]
+impl_pin!(PIO4_24, 4, 24);
+#[cfg(pins_208)]
+impl_pin!(PIO4_25, 4, 25);
+#[cfg(pins_208)]
+impl_pin!(PIO4_26, 4, 26);
+#[cfg(pins_208)]
+impl_pin!(PIO4_27, 4, 27);
+#[cfg(pins_208)]
+impl_pin!(PIO4_28, 4, 28);
+#[cfg(pins_208)]
+impl_pin!(PIO4_29, 4, 29);
+#[cfg(pins_208)]
+impl_pin!(PIO4_30, 4, 30);
+#[cfg(pins_208)]
+impl_pin!(PIO4_31, 4, 31);
+#[cfg(pins_208)]
+impl_pin!(PIO5_0, 5, 0);
+#[cfg(pins_208)]
+impl_pin!(PIO5_1, 5, 1);
+#[cfg(pins_208)]
+impl_pin!(PIO5_2, 5, 2);
+#[cfg(pins_208)]
+impl_pin!(PIO5_3, 5, 3);
+#[cfg(pins_208)]
+impl_pin!(PIO5_4, 5, 4);
+#[cfg(pins_208)]
+impl_pin!(PIO5_5, 5, 5);
+#[cfg(pins_208)]
+impl_pin!(PIO5_6, 5, 6);
+#[cfg(pins_208)]
+impl_pin!(PIO5_7, 5, 7);
+#[cfg(pins_208)]
+impl_pin!(PIO5_8, 5, 8);
+#[cfg(pins_208)]
+impl_pin!(PIO5_9, 5, 9);
+#[cfg(pins_208)]
+impl_pin!(PIO5_10, 5, 10);

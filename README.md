@@ -15,6 +15,19 @@ Hardware abstraction layer for the NXP LPC54616 (Cortex-M4F, 180 MHz), built on
 let p = lpc54616_hal::init(Default::default());
 ```
 
+## Chips
+
+One feature per LPC54616 part, exactly one: `lpc54616j512bd100` (LQFP100, the default), `lpc54616j512et100`
+(TFBGA100), `lpc54616j256et180` (TFBGA180, 256 KB flash, 136 KB SRAM) or `lpc54616j512bd208` (LQFP208). It decides
+which pins exist (64, 145 or 171), whether `FLEXCOMM9` exists (not on the 100-pin packages) and the flash size in
+`memory.x`. For a chip other than the default:
+
+```toml
+lpc54616-hal = { version = "0.1", default-features = false, features = ["rt", "lpc54616j512bd208"] }
+```
+
+Only the LQFP100 has been tested on hardware.
+
 ## Booting on the LPC546xx
 
 The boot ROM only starts an image whose first 8 vector words sum to 0, and reads word 8 (`0x20`) as the code read
@@ -29,7 +42,7 @@ Your `memory.x` must have a `BOOT_HEADER` region at `0x0` and end with `INCLUDE 
 ## RAM
 
 SRAM0 and SRAM1 (96 KB from `0x2000_0000`) are clocked after reset; SRAM2 and SRAM3 (the next 64 KB) are not. This
-crate's `memory.x` uses 96 KB. For all 160 KB, set `LENGTH = 160K` and turn on the `sram-all` feature, whose
+crate's `memory.x` uses 96 KB (all the LPC54616J256ET180 has: it lacks SRAM2/3). For all 160 KB, set `LENGTH = 160K` and turn on the `sram-all` feature, whose
 `__pre_init` clocks SRAM2/3 before RAM is used. A `memory.x` reaching past 96 KB with no `__pre_init` fails to link.
 
 ## Examples

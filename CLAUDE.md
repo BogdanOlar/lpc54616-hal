@@ -24,7 +24,8 @@ HAL for the **NXP LPC54616** (Cortex-M4F, 180 MHz max) on top of the user's own 
 | Interrupts | **`bind_interrupts!`** (embassy typelevel interrupts, `embassy-hal-internal::interrupt_mod!`). The app owns every vector; drivers take `impl Binding<Irq, InterruptHandler<T>>`. The HAL never defines an `#[interrupt]` itself, except the time driver's when its feature is on. Stand-alone users can write their own handler for any vector. |
 | Driver API | **Embassy-style runtime**, not typestate: `Output::new(p.PIO1_12, Level::Low, …)`, `Input`, `Flex`, `AnyPin` holding a `u8` n = port*32 + pin (the PAC's flat `iocon.pin(n)` / `gpio.b(n)` index). Drivers take `Peri<'d, T>`; instance traits sealed; `impl_*!` macros per instance, invoked from `chip.rs`. |
 | Clocks | **`init(Config)`** sets up clocks (main clock, PLL, voltage, flash wait states) and stores the resulting frequencies in a global that drivers read. `Config::default()` = leave the boot ROM state (FRO 12 MHz). |
-| Flexcomm singletons (3 Dec 2026) | **One `FLEXCOMMn` per interface (n = 0..8), as embassy-imxrt** (same Flexcomm IP; embassy-nrf's `TWISPI0` and embassy-stm32's I2S-on-`SPIx` are the same idea). Every function's driver takes it: `Usart::new(p.FLEXCOMM0, …)`, `usart::Instance for FLEXCOMM0`; `i2s::Instance` only for FLEXCOMM6/7. Using one Flexcomm twice doesn't compile. Deliberately **not** embassy-nxp LPC55's per-function `USARTn`/`SPIn` (those come from its PAC metadata generator, and let two drivers share a Flexcomm). FC9 exists in silicon but has no pins on the LQFP100 (data sheet table 2: 9 Flexcomms), so no singleton. `USB1` = PAC `USBHSD`. |
+| Flexcomm singletons (3 Dec 2026) | **One `FLEXCOMMn` per interface (n = 0..8), as embassy-imxrt** (same Flexcomm IP; embassy-nrf's `TWISPI0` and embassy-stm32's I2S-on-`SPIx` are the same idea). Every function's driver takes it: `Usart::new(p.FLEXCOMM0, …)`, `usart::Instance for FLEXCOMM0`; `i2s::Instance` only for FLEXCOMM6/7. Using one Flexcomm twice doesn't compile. Deliberately **not** embassy-nxp LPC55's per-function `USARTn`/`SPIn` (those come from its PAC metadata generator, and let two drivers share a Flexcomm). `FLEXCOMM9` only with cfg `flexcomm9` (180/208-pin packages): its pins are all on ports 2..4, so the 100-pin packages have 9 Flexcomms (data sheet table 2). `USB1` = PAC `USBHSD`. |
+| Chips (3 Dec 2026) | **One feature per LPC54616 part number, exactly one**: `lpc54616j512bd100` (the board; **in `default`**, so the workflow needs no flags), `lpc54616j512et100`, `lpc54616j256et180`, `lpc54616j512bd208`. Another chip = `default-features = false` + its feature (+ `rt`); `build.rs` panics with that hint on zero or two. Other LPC546xx parts (54605/06/07/08/18/28) are out of scope: the PAC is LPC54616-only. Only the LQFP100 is tested on hardware. |
 
 Not decided yet: see "Open questions".
 
@@ -38,9 +39,9 @@ Not decided yet: see "Open questions".
 | `src/config.rs` | `Config` (`clocks: ClockConfig`, `#[non_exhaustive]`) |
 | `src/gpio.rs` | `Flex`/`Input`/`Output`/`OutputOpenDrain`, `AnyPin` (u8 n = port*32 + pin), sealed `Pin`, `impl_pin!` (invoked in `chip.rs`), embedded-hal 1.0 digital impls; `gpio::init()` clocks IOCON + GPIO0/1 |
 | `src/fmt.rs` | `trace!`/`debug!`/…/`unwrap!`/`panic!` macros to defmt/log/nothing, from embassy-nxp. **Must stay the first module.** Use these in drivers, never `defmt::` directly. |
-| `memory.x` | `BOOT_HEADER` 0x0..0x200, `FLASH` from 0x200 (512 KB in all), RAM = SRAM0 + SRAM1 96 KB (see "Boot and memory"); ends with `INCLUDE lpc54616-boot.x` |
+| `memory.x` | `BOOT_HEADER` 0x0..0x200, `FLASH` from 0x200 (512 KB in all; `build.rs` makes it 256 KB for the J256), RAM = SRAM0 + SRAM1 96 KB (see "Boot and memory"); ends with `INCLUDE lpc54616-boot.x` |
 | `lpc54616-boot.x` | **the boot header, built by the linker**: vector checksum + ECRP = 0xFFFFFFFF (see "Boot and memory") |
-| `build.rs` | `lpc54616-boot.x` always on the link path (also for dependents); `memory.x` on the **examples'** link path, and on dependents' only with feature `memory-x`. `-Tlink.x -Tdefmt.x --nmagic` for examples only. |
+| `build.rs` | **chip selection** (the `CHIPS` table: exactly one chip feature; cfgs `pins_180` = TFBGA180 pins, also on the LQFP208, `pins_208` = the LQFP208's extra pins, `flexcomm9`; `sram-all` refused on the J256); `lpc54616-boot.x` always on the link path (also for dependents); `memory.x` on the **examples'** link path, and on dependents' only with feature `memory-x`. `-Tlink.x -Tdefmt.x --nmagic` for examples only. |
 | `.cargo/config.toml` | target thumbv7em-none-eabihf, runner `probe-rs run --chip LPC54616J512BD100` (no post-processing) |
 | `examples/blinky_pac.rs` | boot-path check: PWR LED blink with raw PAC writes + defmt-rtt (its own LED code, no drivers). **Runs on the board** (3 Dec 2026). |
 | `examples/common/mod.rs` | `pwr_led!(p)`: the PWR LED via `gpio::Output` (keeps the 9 other matrix lines low) |
@@ -54,6 +55,8 @@ Planned (efm32xg-hal style): `testsuite/` workspace member with `embedded-test` 
 - `cargo build` (lib), `cargo build --features defmt,embassy`, `cargo build --no-default-features`,
   `cargo clippy --features defmt,embassy`, `cargo build --release --example <x>`: all must stay warning-free
   (they are now). Docs: `cargo doc --features defmt,embassy` (the only warnings come from the PAC's README URLs).
+  Other chips: `cargo clippy --no-default-features --features rt,<chip>,defmt,embassy,swd-pins-as-gpio` for
+  `lpc54616j256et180` and `lpc54616j512bd208` (the ET100 has the BD100's cfgs) must stay clean too.
 - `cargo run --release --example <x>` flashes with probe-rs. **Ask the user before flashing** (not yet
   pre-approved for this repo).
 - Reading registers on the running board is fine (`probe-rs read --chip LPC54616J512BD100 --protocol swd b32
@@ -104,6 +107,9 @@ Planned (efm32xg-hal style): `testsuite/` workspace member with `embedded-test` 
   **Board test (3 Dec 2026):** default 96 KB (initial SP `0x2001_8000`) and a temporary 160 KB `memory.x` with
   `sram-all` (SP `0x2002_8000`) both run through a plain reset; with 160 KB, AHBCLKCTRL0 = `0xE1BB` (SRAM2/3 on) and
   the top of SRAM3 holds live stack frames.
+- **LPC54616J256ET180** (136 KB SRAM, 256 KB flash): no document says which banks it has. 136 = 200 − 64, so assumed
+  SRAMX + SRAM0 + SRAM1 + USB RAM, **no SRAM2/3** (inferred, not verified): `memory.x`'s 96 KB fits, `build.rs`
+  refuses `sram-all`. The SDK's `LPC54616_features.h` only gives the flash size (262144).
 - **SRAMX** (32 KB, `0x04000000`, I&D bus, zero wait states) for hot code later; **USB RAM** (8 KB, `0x40100000`)
   for endpoint buffers. Neither in `memory.x` yet.
 - **SWD pins:** PIO0_11 = SWCLK, PIO0_12 = SWDIO. A GPIO driver must not let them be repurposed by accident
@@ -202,6 +208,11 @@ Local references:
 - NXP SDK headers/drivers: `~/Workspace/Projects/zephyrproject/modules/hal/nxp/mcux/mcux-sdk-ng/devices/LPC/LPC54000/`
   (LPC54616 has only headers; drivers under `LPC54628/drivers/` and `../../drivers/`).
 - Manuals (UM10912, datasheet, errata, Bosch M_CAN): paths in the PAC's CLAUDE.md. `pdftotext -layout` + grep.
+- **Pin mux tables per part** (for the drivers' signal-to-pin impls): Zephyr's
+  `~/Workspace/Projects/zephyrproject/modules/hal/nxp/dts/nxp/lpc/lpc54xxx/pinctrl/LPC54616J512BD100-pinctrl.h`
+  (and `…J256ET180`, `…J512BD208`; `…J512ET100` just includes the BD100 one), e.g.
+  `#define FC0_TXD_SCL_MISO_PIO0_30 IOCON_MUX(30, IOCON_TYPE_D, 1)` = flat index 30, FUNC 1. Their pin sets match
+  the data sheet (64/145/171, contiguous). **Their `IOCON_TYPE_*` is always D: take pin types from the data sheet.**
 
 ## GPIO
 
@@ -211,8 +222,12 @@ Written 3 Dec 2026 (`src/gpio.rs`), embassy-rp/stm32-style on embassy-nxp LPC55'
   (pin level), output state `GPIO.set(port)`; writes SET/CLR/NOT/DIRSET/DIRCLR only (atomic).
 - **Drop** = DIR input + IOCON written to its reset value `0x320` (type I: `0x340`, I2CSLEW = 1). Board read of every
   port 0/1 IOCON: `0x360` (bit 6 reserved reads 1), PIO0_11/12 `0x366` (FUNC 6 = SWD).
-- Pin types (UM10912 10.5) by flat index, LQFP100 only: I = PIO0_13/14 (no pulls, true open-drain, bit 11 is
-  I2CFILTEROFF so OD is never written); A = PIO0_10..12, 15, 16, 23, 31, PIO1_0 (no slew). `set_pull`/`set_slew_rate`
+- **Packages:** pins by chip feature (data sheet table 4): 100-pin = ports 0..1 (64); TFBGA180 adds ports 2..3 and
+  PIO4_0..16 (`pins_180`, 145); LQFP208 adds PIO4_17..31, PIO5_0..10 (`pins_208`, 171). `gpio::init` clocks
+  GPIO2/3 (AHBCLKCTRL0) and GPIO4/5 (AHBCLKCTRL2) when present; `AnyPin::steal` panics on a missing pin (`exists`).
+- Pin types (UM10912 10.5; data sheet table 4 notes [3] = I, [4] = A) by flat index: I = PIO0_13/14, PIO3_23/24
+  (no pulls, true open-drain, bit 11 is I2CFILTEROFF so OD is never written); A = PIO0_10..12, 15, 16, 23, 31,
+  PIO1_0, PIO2_0/1, PIO3_21/22 (no slew). `set_pull`/`set_slew_rate`
   do nothing where the field doesn't exist.
 - **SWD pins:** PIO0_11/12 singletons exist only with feature `swd-pins-as-gpio` (my choice of name, after
   efm32xg-hal's `use_debug_pins`).
@@ -266,7 +281,7 @@ checks it) comes after the clock code; MRT/UTICK/RTC maybe later.
   flashes and runs it, defmt over RTT works. Flash reads back the linker's header (checksum word depends on the build, e.g. `0xDFFE3CAA`; ECRP
   `0xFFFFFFFF`); after a plain `probe-rs reset` (boot ROM path, no debugger setting PC) VTOR = `0x200` and PIO1_12
   keeps toggling. The board no longer runs the Zephyr firmware (reflash it from the Zephyr repo when needed).
-- Features: `rt` (default), `memory-x`, `sram-all`, `swd-pins-as-gpio`, `embassy`, `defmt`, `log`, `time-driver-ctimer0..4` (+ internal `_time-driver`).
+- Features: chip (`lpc54616j512bd100` default, `…j512et100`, `…j256et180`, `…j512bd208`), `rt` (default), `memory-x`, `sram-all`, `swd-pins-as-gpio`, `embassy`, `defmt`, `log`, `time-driver-ctimer0..4` (+ internal `_time-driver`).
 - **Time driver tested on the board (3 Dec 2026)**, FRO 12 MHz boot clocks:
   - `embassy_blinky` on CTIMER0 (AHB path): 500 ms timer = 500 033 us by the driver and by DWT, every period.
   - `embassy_blinky` on CTIMER4 (async bridge, FRO 12 MHz): 500 036 us by both.

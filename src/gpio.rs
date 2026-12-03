@@ -10,15 +10,17 @@
 //! led.set_level(button.get_level());
 //! ```
 //!
-//! A pin is a flat index n = port * 32 + pin, as in the PAC (`IOCON.pin(n)`, `GPIO.b(n)`). The LQFP100 package has
-//! ports 0 and 1 only, all 64 pins bonded out.
+//! A pin is a flat index n = port * 32 + pin, as in the PAC (`IOCON.pin(n)`, `GPIO.b(n)`). Which pins exist depends
+//! on the package (the chip feature, data sheet table 4): ports 0 and 1 on the 100-pin packages (64 pins), plus ports
+//! 2 and 3 and PIO4_0..16 on the TFBGA180 (145), plus PIO4_17..31 and PIO5_0..10 on the LQFP208 (171).
 //!
 //! # Pin types (UM10912 10.5)
 //!
 //! - **D** (most pins): everything below applies.
-//! - **A** (PIO0_10..12, PIO0_15, PIO0_16, PIO0_23, PIO0_31, PIO1_0; they have an ADC input): no slew rate control,
+//! - **A** (PIO0_10..12, PIO0_15, PIO0_16, PIO0_23, PIO0_31, PIO1_0, and on the larger packages PIO2_0, PIO2_1,
+//!   PIO3_21, PIO3_22; they have an ADC input): no slew rate control,
 //!   [`Flex::set_slew_rate`] does nothing.
-//! - **I** (PIO0_13, PIO0_14; I2C pads): true open-drain, so they never drive high, even as an [`Output`]; no pull
+//! - **I** (PIO0_13, PIO0_14, and on the larger packages PIO3_23, PIO3_24; I2C pads): true open-drain, so they never drive high, even as an [`Output`]; no pull
 //!   resistors, [`Flex::set_pull`] does nothing; no slew rate control.
 //!
 //! # Debug pins
@@ -41,12 +43,23 @@ use crate::pac;
 use crate::pac::iocon::regs::Pio;
 use crate::pac::iocon::vals::{Digimode, Func, Mode, Slew};
 
-/// Clocks IOCON and GPIO ports 0 and 1. Called by [`crate::init`].
+/// Clocks IOCON and the package's GPIO ports. Called by [`crate::init`].
 pub(crate) fn init() {
     pac::SYSCON.ahbclkctrlset0().write(|w| {
         w.set_iocon(true);
         w.set_gpio0(true);
         w.set_gpio1(true);
+        #[cfg(pins_180)]
+        {
+            w.set_gpio2(true);
+            w.set_gpio3(true);
+        }
+    });
+    #[cfg(pins_180)]
+    pac::SYSCON.ahbclkctrlset2().write(|w| {
+        w.set_gpio4(true);
+        #[cfg(pins_208)]
+        w.set_gpio5(true);
     });
 }
 
@@ -116,11 +129,14 @@ pub(crate) enum PinType {
 }
 
 impl PinType {
-    /// The type of pin n on the LQFP100 (UM10912 tables 252, 253, 255).
+    /// The type of pin n (data sheet table 4 notes [3] and [4]; UM10912 tables 252, 253, 255). Pins the package
+    /// lacks never get here.
     const fn of(n: u8) -> PinType {
         match n {
-            13 | 14 => PinType::I,
-            10..=12 | 15 | 16 | 23 | 31 | 32 => PinType::A,
+            // PIO0_13, PIO0_14, PIO3_23, PIO3_24.
+            13 | 14 | 119 | 120 => PinType::I,
+            // PIO0_10..12, PIO0_15, PIO0_16, PIO0_23, PIO0_31, PIO1_0, PIO2_0, PIO2_1, PIO3_21, PIO3_22.
+            10..=12 | 15 | 16 | 23 | 31 | 32 | 64 | 65 | 117 | 118 => PinType::A,
             _ => PinType::D,
         }
     }
@@ -185,7 +201,7 @@ impl<'d> Flex<'d> {
         }
     }
 
-    /// Sets the pull resistor. Does nothing on type I pins (PIO0_13, PIO0_14).
+    /// Sets the pull resistor. Does nothing on type I pins (PIO0_13, PIO0_14, PIO3_23, PIO3_24).
     #[inline]
     pub fn set_pull(&mut self, pull: Pull) {
         if self.pin.pin_type() != PinType::I {
@@ -565,6 +581,11 @@ impl<'d> OutputOpenDrain<'d> {
     }
 }
 
+/// Whether the chip's package has pin n (see the module docs).
+const fn exists(n: u8) -> bool {
+    n < 64 || (cfg!(pins_180) && n < 145) || (cfg!(pins_208) && n < 171)
+}
+
 #[inline(always)]
 fn gpio() -> pac::gpio::Gpio {
     pac::GPIO
@@ -639,10 +660,10 @@ impl AnyPin {
     ///
     /// # Safety
     ///
-    /// Nothing else may use pin `port * 32 + pin` meanwhile. Only ports 0 and 1 exist on the LQFP100.
+    /// Nothing else may use pin `port * 32 + pin` meanwhile. Panics if the chip's package doesn't have that pin.
     #[inline]
     pub unsafe fn steal(port: u8, pin: u8) -> Peri<'static, Self> {
-        assert!(port < 2 && pin < 32);
+        assert!(pin < 32 && exists(port * 32 + pin));
         // SAFETY: the caller's.
         unsafe { Peri::new_unchecked(Self { n: port * 32 + pin }) }
     }
