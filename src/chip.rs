@@ -145,6 +145,28 @@ embassy_hal_internal::interrupt_mod!(
     SMARTCARD1,
 );
 
+// CAN (`can.rs`).
+impl_can!(CAN0, 0, CAN0_IRQ0, CAN0_IRQ1);
+impl_can!(CAN1, 1, CAN1_IRQ0, CAN1_IRQ1);
+
+// CAN pins and their IOCON functions (Zephyr's `LPC54616J512BD208-pinctrl.h` etc., checked against UM10912 tables 256 to 258).
+impl_can_pin!(PIO0_4, CAN0, Rx, Alt1);
+impl_can_pin!(PIO0_5, CAN0, Tx, Alt1);
+impl_can_pin!(PIO1_2, CAN0, Tx, Alt1);
+impl_can_pin!(PIO1_3, CAN0, Rx, Alt1);
+#[cfg(pins_180)]
+impl_can_pin!(PIO3_18, CAN0, Tx, Alt4);
+#[cfg(pins_180)]
+impl_can_pin!(PIO3_19, CAN0, Rx, Alt4);
+impl_can_pin!(PIO0_0, CAN1, Rx, Alt1);
+impl_can_pin!(PIO0_1, CAN1, Tx, Alt1);
+impl_can_pin!(PIO1_17, CAN1, Tx, Alt5);
+impl_can_pin!(PIO1_18, CAN1, Rx, Alt5);
+#[cfg(pins_208)]
+impl_can_pin!(PIO4_17, CAN1, Tx, Alt2);
+#[cfg(pins_208)]
+impl_can_pin!(PIO4_18, CAN1, Rx, Alt2);
+
 // GPIO pins (`gpio.rs`).
 impl_pin!(PIO0_0, 0, 0);
 impl_pin!(PIO0_1, 0, 1);

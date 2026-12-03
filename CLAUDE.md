@@ -46,6 +46,9 @@ Not decided yet: see "Open questions".
 | `examples/blinky_pac.rs` | boot-path check: PWR LED blink with raw PAC writes + defmt-rtt (its own LED code, no drivers). **Runs on the board** (3 Dec 2026). |
 | `examples/common/mod.rs` | `pwr_led!(p)`: the PWR LED via `gpio::Output` (keeps the 9 other matrix lines low) |
 | `examples/gpio_test.rs` | GPIO self-test on the bare legs PIO0_29/30 (pulls, push-pull, open-drain, Flex, reset on drop); ends "all passed" |
+| `src/can.rs` | CAN: `Dependencies<'d, T>` (implements `mcan_core::Dependencies`; `mcan` is re-exported as `can::mcan`), sealed `Instance` (= `mcan_core::CanId` on `peripherals::CAN0/1`), `TxPin`/`RxPin`, `impl_can!`/`impl_can_pin!` (invoked in `chip.rs`) |
+| `examples/can_loopback.rs` | both instances in internal loopback (TEST.LBCK + CCCR.MON: nothing on the bus), classic + FD + BRS frames; ends "all passed" |
+| `examples/can_crosswire.rs` | CAN0 <-> CAN1 over the board's two ports wired together, both directions, TX events, no bus errors; ends "all passed" |
 
 Planned (efm32xg-hal style): `testsuite/` workspace member with `embedded-test` on-device tests
 (`~/Workspace/Projects/efm32xg-hal/testsuite` is the template).
@@ -57,8 +60,8 @@ Planned (efm32xg-hal style): `testsuite/` workspace member with `embedded-test` 
   (they are now). Docs: `cargo doc --features defmt,embassy` (the only warnings come from the PAC's README URLs).
   Other chips: `cargo clippy --no-default-features --features rt,<chip>,defmt,embassy,swd-pins-as-gpio` for
   `lpc54616j256et180` and `lpc54616j512bd208` (the ET100 has the BD100's cfgs) must stay clean too.
-- `cargo run --release --example <x>` flashes with probe-rs. **Ask the user before flashing** (not yet
-  pre-approved for this repo).
+- `cargo run --release --example <x>` flashes with probe-rs. Running examples is pre-approved
+  (`.claude/settings.local.json`, see "Conventions" at the end); ask before flashing anything else.
 - Reading registers on the running board is fine (`probe-rs read --chip LPC54616J512BD100 --protocol swd b32
   <addr> <words>`); writing needs the user's OK. Never touch the EEPROM (`0x40108000`) or the ECRP word.
 - PAC problems are fixed **in the PAC** (`svd/LPC54616.yaml` + `./update.sh`, see its CLAUDE.md), never worked
@@ -158,8 +161,8 @@ Zephyr `board.c` (in the repo above) uses the NXP SDK; the same sequence with re
 
 The SDK clock code (`fsl_clock.c`, same mcux-sdk-ng tree, LPC54628 drivers) is the reference for PLL math.
 
-**Done (3 Dec 2026): steps 1-6** in `src/clocks.rs` (`ClockConfig` in `Config.clocks`); 7-9 are left to the CAN, USB
-and WWDT drivers.
+**Done (3 Dec 2026): steps 1-6** in `src/clocks.rs` (`ClockConfig` in `Config.clocks`); step 7 is in the CAN driver
+(`Dependencies::new`'s `can_clock_hz`, see "CAN"); 8-9 are left to the USB and WWDT drivers.
 - `MainClock::{Fro12M, Pll { source: PllSource::{Fro12M, ClkIn(ClkIn::{Crystal, External}(hz))}, hz }}`, `ahb_div`.
   `ClockConfig::validate()` is a `const fn` (compile-time check in `examples/clocks_pll.rs`). Not offered yet:
   clk_in or FRO_HF (48/96 MHz) as the main clock (no oscillator ready flag; FRO_HF needs the ROM trim API).
@@ -192,7 +195,7 @@ and WWDT drivers.
 | 5 | **pint** (`ExtiInput`-style async wait) | embassy-nxp `src/pint.rs` | 8 slots, INPUTMUX.PINTSEL; IST write only in edge mode |
 | 6 | **usart** (Flexcomm) blocking + async | embassy-nxp `src/usart/lpc55.rs` | **Deferred (user, 3 Dec 2026):** the adapter firmware doesn't need it (logs go over defmt RTT), and testing it means soldering to the only board's PIO0_29/30. The Flexcomm instance trait comes with whichever Flexcomm driver is first. |
 | 7 | **dma** | embassy-nxp `src/dma/lpc55.rs` | same IP; descriptor table 512-byte aligned; channel n<16 = Flexcomm n/2 |
-| 8 | **can** (M_CAN) | `mcan` 0.7 crate + `mcan_core::Dependencies`, Bosch manual, PAC `can` | MRBA = message RAM base; async wrapper with embassy-sync |
+| 8 | **can** (M_CAN) | `mcan` 0.7 crate + `mcan_core::Dependencies`, Bosch manual, PAC `can` | **blocking done, tested on the board** (see "CAN"); async wrapper with embassy-sync still to do |
 | 9 | **usb** (USB1 HS, `embassy-usb-driver`) | `lpc55-hal` `drivers/usbd`, `lpc-usbd`, NXP SDK `usb_device_lpcip3511.c` | biggest piece; errata USB.1/2/6/15 (planning notes) |
 | 10 | wwdt, eeprom (read-only serial at `0x40108100`), sct pwm, spi/i2c | embassy-nxp lpc55 | as needed |
 
@@ -246,6 +249,35 @@ Written 3 Dec 2026 (`src/gpio.rs`), embassy-rp/stm32-style on embassy-nxp LPC55'
   FLEXCOMM0, Alt1)` style, from the data sheet's pin table) come with each driver.
 - Not done yet: async waits (PINT).
 
+## CAN
+
+Written 4 Dec 2026 (`src/can.rs`) on the **`mcan` 0.7** crate, which does all the M_CAN logic; the HAL only supplies
+`mcan_core::Dependencies`:
+- `Dependencies::new(p.CAN0, tx, rx, can_clock_hz, &memory)`: checks `can_clock_hz` divides the main clock (1..=256)
+  and is <= 80 MHz (`MAX_CAN_CLOCK_HZ`: no limit in UM10912/data sheet; SDK/Zephyr stay at or below 80 MHz, CiA 1301),
+  writes `CANnCLKDIV` (one write, HALT = 0, as Zephyr's board code; waits for REQFLAG), clock gate on, reset pulse,
+  pins via `set_as_af(…, AfConfig::DEFAULT)`, then **MRBA = message RAM address & 0xFFFF_0000** (Zephyr does the same).
+  `mcan` takes each section's 16-bit offset from the low half of its address, so the `SharedMemory` must not cross a
+  64 KB boundary (`CanConfigurable::new` returns `MemoryNotAddressableError` then). The PAC's MRBA field `ba` is
+  bits 31:16 (UM10912 says 31:0).
+- Drop: reset asserted, clock gate off, divider halted, pins back to reset IOCON. Don't touch the instance's registers
+  after that (clock-gated block).
+- `mcan` checked against M_CAN 3.2.1 (CREL `0x32150320`): same register layout (DBTP 3.1+ format, NBTP, CCCR.NISO
+  bit 15), its bit-timing ranges match. Its `loopback` config is **external** loopback (TEST.LBCK only: TX drives the
+  bus); internal loopback also needs CCCR.MON, which is only writable while `CanConfigurable` (CCE = INIT = 1).
+  `mcan` sets GFC to reject non-matching frames: push an accept-all filter. NISO/TDC aren't in its config: set them
+  through the PAC before `finalize` if needed.
+- Pins (Zephyr pinctrl headers, checked against UM10912 tables 256 to 258): CAN0 TD/RD PIO0_5/PIO0_4, PIO1_2/PIO1_3
+  (FUNC 1), PIO3_18/19 (FUNC 4, `pins_180`); CAN1 TD/RD PIO0_1/PIO0_0 (1), PIO1_17/18 (5), PIO4_17/18 (2, `pins_208`).
+- **Board test (4 Dec 2026)**, 180 MHz, CAN clock 60 MHz, 500 kbit/s nominal (6 x 20 tq), 2 Mbit/s data
+  (2 x 15 tq), both 80 % sample point, no TDC:
+  - `can_loopback`: both instances, classic/FD/BRS, standard/extended IDs; CANnCLKDIV = /3, MRBA `0x2000_0000`,
+    CREL/ENDN as expected, clock gate off after drop. A 64-byte BRS frame takes about as long as a 12-byte FD frame
+    without BRS (the data phase really runs at 2 Mbit/s).
+  - `can_crosswire` (ports wired together): both directions, all frames and TX events, ECR 0, DLEC 0 on BRS frames.
+  - **Trap found:** the first frame after the other node leaves init mode can go unacknowledged (sender TEC 8, sent
+    again): a node only joins after 11 recessive bits (bus integration). The test waits 1 ms after setup.
+
 ## Time driver
 
 **Decided (user, 3 Dec 2026):** user-selectable by feature, one per CTIMER instance: `time-driver-ctimer0` …
@@ -289,14 +321,15 @@ checks it) comes after the clock code; MRT/UTICK/RTC maybe later.
   - `time_driver_wrap` on CTIMER4: timers across 2^31, 2^32 and 3*2^31 fire 43 us late, `now()` stays monotonic
     (~4286 reads / 10 ms), spin-only wrap to `0x2_0000_1f46` OK; ends "all passed".
 - **Clocks done**, 180 MHz from the crystal tested on the board (see "Clocks").
-- The board currently runs `embassy_blinky` (CTIMER0, 12 MHz; harmless, the next `cargo run` replaces it).
 - **GPIO done**, tested on the board (see "GPIO").
+- **CAN blocking done**, tested on the board (see "CAN"). The board now runs `can_crosswire` (idle after the test).
 
 ## Next steps (for the next session)
 
-1. Drivers the adapter firmware needs, testable on the unmodified board: **CAN** (M_CAN, first user of
-   `set_as_af`) and **USB1 HS**. USART is deferred (see the driver plan).
-2. The RIT time driver (`time-driver-rit`, tick = system clock; see "Time driver"); the rest of the driver plan.
+1. CAN async layer (`embassy` feature): an `InterruptHandler` for `CANn_IRQ0/1` waking `embassy-sync` wakers, async
+   transmit / receive / TX event on top of `mcan`'s `Can` (design to agree with the user first).
+2. **USB1 HS** (`embassy-usb-driver`). USART is deferred (see the driver plan).
+3. The RIT time driver (`time-driver-rit`, tick = system clock; see "Time driver"); the rest of the driver plan.
 
 Conventions that came up while scaffolding:
 - In `const` contexts use `core::assert!`: the crate-wide `assert!` from `fmt.rs` is defmt's, which isn't const.
