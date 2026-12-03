@@ -286,19 +286,87 @@ impl<'d> Flex<'d> {
 impl Drop for Flex<'_> {
     #[inline]
     fn drop(&mut self) {
-        gpio().dirclr(self.pin.port()).write_value(self.pin.bit());
-        self.pin.iocon().write_value(reset_value(self.pin.pin_type()));
+        self.pin.set_as_disconnected();
     }
 }
 
+/// How a peripheral function uses its pin: the IOCON settings besides FUNC, for [`SealedPin::set_as_af`].
+///
+/// Start from [`AfConfig::DEFAULT`] and change what the signal needs, e.g. a USART RX with a pull-up:
+/// `AfConfig { pull: Pull::Up, ..AfConfig::DEFAULT }`. Fields a pin type lacks are skipped (see the module docs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AfConfig {
+    /// Pull resistor. Types D and A.
+    pub pull: Pull,
+    /// Output slew rate. Type D only.
+    pub slew: SlewRate,
+    /// Simulated open-drain output. Types D and A (type I pads are open-drain anyway).
+    pub open_drain: bool,
+    /// Invert the input.
+    pub invert: bool,
+    /// The ~10 ns input glitch filter.
+    pub glitch_filter: bool,
+}
+
+impl AfConfig {
+    /// No pull resistor, standard slew rate, push-pull, not inverted, glitch filter off.
+    pub const DEFAULT: Self = Self {
+        pull: Pull::None,
+        slew: SlewRate::Standard,
+        open_drain: false,
+        invert: false,
+        glitch_filter: false,
+    };
+}
+
+/// The whole IOCON value for function `func` with `cfg` on a pin of type `t`.
+///
+/// Type I pads stay in GPIO mode (I2CSLEW = 1, 4 mA, I2C filter off): the I2C driver will set I2C mode itself.
+const fn af_value(t: PinType, func: Func, cfg: AfConfig) -> Pio {
+    let mut v = Pio(0);
+    v.set_func(func);
+    v.set_digimode(Digimode::Digital);
+    v.set_invert(cfg.invert);
+    v.set_filteroff(!cfg.glitch_filter);
+    match t {
+        PinType::I => {
+            v.set_i2cslew(true);
+            // Bit 11 (`od`) is I2CFILTEROFF on type I.
+            v.set_od(true);
+        }
+        PinType::D | PinType::A => {
+            v.set_mode(match cfg.pull {
+                Pull::None => Mode::Inactive,
+                Pull::Up => Mode::PullUp,
+                Pull::Down => Mode::PullDown,
+                Pull::Repeater => Mode::Repeater,
+            });
+            v.set_od(cfg.open_drain);
+            if let (PinType::D, SlewRate::Fast) = (t, cfg.slew) {
+                v.set_slew(Slew::Fast);
+            }
+        }
+    }
+    v
+}
+
+// Bit layout (UM10912 tables 252, 253, 255): FUNC 3:0, MODE 5:4, I2CSLEW 6, INVERT 7, DIGIMODE 8, FILTEROFF 9,
+// SLEW/I2CDRIVE 10, OD/I2CFILTEROFF 11. Type A ignores Fast slew; type I ignores the pull.
+const _: () = {
+    core::assert!(af_value(PinType::D, Func::Alt1, AfConfig { pull: Pull::Up, ..AfConfig::DEFAULT }).0 == 0x0000_0321);
+    core::assert!(af_value(PinType::A, Func::Alt6, AfConfig { slew: SlewRate::Fast, ..AfConfig::DEFAULT }).0 == 0x0306);
+    core::assert!(af_value(PinType::I, Func::Alt1, AfConfig { pull: Pull::Up, ..AfConfig::DEFAULT }).0 == 0x0000_0b41);
+    core::assert!(reset_value(PinType::D).0 == 0x320 && reset_value(PinType::I).0 == 0x340);
+};
+
 /// IOCON reset value (UM10912 table 251): GPIO function, pull-up, digital, filter off; type I pins have no pull and
 /// I2CSLEW = 1 (GPIO mode). The SWD pins reset to FUNC 6, but once a driver had them they stay GPIO.
-fn reset_value(t: PinType) -> Pio {
+const fn reset_value(t: PinType) -> Pio {
     let mut v = Pio(0);
     v.set_func(Func::Alt0);
     v.set_digimode(Digimode::Digital);
     v.set_filteroff(true);
-    if t == PinType::I {
+    if matches!(t, PinType::I) {
         v.set_i2cslew(true);
     } else {
         v.set_mode(Mode::PullUp);
@@ -524,6 +592,24 @@ pub(crate) trait SealedPin {
     #[inline]
     fn iocon(&self) -> pac::common::Reg<Pio, pac::common::RW> {
         pac::IOCON.pin(self.n() as usize)
+    }
+
+    /// Hands the pin to peripheral function `func` (UM10912 tables 256 to 258, or the data sheet's pin table),
+    /// writing its whole IOCON register: digital mode, plus `cfg`.
+    ///
+    /// The GPIO direction doesn't matter while FUNC isn't 0; drivers undo this with
+    /// [`set_as_disconnected`](SealedPin::set_as_disconnected) when they drop.
+    #[inline]
+    #[allow(dead_code)] // first user: the USART driver
+    fn set_as_af(&self, func: Func, cfg: AfConfig) {
+        self.iocon().write_value(af_value(self.pin_type(), func, cfg));
+    }
+
+    /// Puts the pin back to its reset state: GPIO input, IOCON at its reset value (see the module docs).
+    #[inline]
+    fn set_as_disconnected(&self) {
+        gpio().dirclr(self.port()).write_value(self.bit());
+        self.iocon().write_value(reset_value(self.pin_type()));
     }
 }
 

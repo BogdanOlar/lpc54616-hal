@@ -222,7 +222,13 @@ Written 3 Dec 2026 (`src/gpio.rs`), embassy-rp/stm32-style on embassy-nxp LPC55'
   repeater, push-pull against a pull-down, open-drain both ways, Flex latch vs direction, filter bit, reset on drop,
   AnyPin). `embassy_blinky` through `pwr_led!`: DIR0 = `0x180`, DIR1 = `0x25C01060` (exactly the 10 LED-matrix pins),
   timing unchanged.
-- Not done yet: a `pub(crate)` pin-function API for other drivers (with the first Flexcomm driver), async waits (PINT).
+- **Pin functions for drivers** (`pub(crate)`, on `SealedPin`): `set_as_af(Func::AltN, AfConfig { pull, slew,
+  open_drain, invert, glitch_filter })` writes the whole IOCON word (digital mode; fields the pin type lacks are
+  skipped; type I pads stay in GPIO pad mode, I2CSLEW = 1, until the I2C driver needs I2C mode).
+  `set_as_disconnected()` = DIR input + reset value (also what `Flex` does on drop). `af_value`/`reset_value` are
+  `const fn`s with compile-time checks of the bit layout. Signal-to-pin tables (`impl_usart_txd_pin!(PIO0_30,
+  FLEXCOMM0, Alt1)` style, from the data sheet's pin table) come with each driver.
+- Not done yet: async waits (PINT).
 
 ## Time driver
 
@@ -272,8 +278,9 @@ checks it) comes after the clock code; MRT/UTICK/RTC maybe later.
 
 ## Next steps (for the next session)
 
-1. The RIT time driver (`time-driver-rit`, tick = system clock; see "Time driver").
-2. Remaining open questions below; the rest of the driver plan.
+1. USART (FC0 console) blocking driver: first user of `set_as_af`; pin tables from the data sheet; a sealed
+   Flexcomm instance trait (clock select, clock gate, reset, PSELID) shared by the function drivers.
+2. The RIT time driver (`time-driver-rit`, tick = system clock; see "Time driver"); the rest of the driver plan.
 
 Conventions that came up while scaffolding:
 - In `const` contexts use `core::assert!`: the crate-wide `assert!` from `fmt.rs` is defmt's, which isn't const.
