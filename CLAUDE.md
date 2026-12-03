@@ -34,13 +34,16 @@ Not decided yet: see "Open questions".
 | `src/lib.rs` | crate docs, `bind_interrupts!` (copied from embassy-nxp), `init(Config)`, re-exports (`pac`, `Peri`, `PeripheralType`, `interrupt`, `peripherals`) |
 | `src/chip.rs` | hand-written `peripherals!` singleton list + `interrupt_mod!` (all 53 PAC IRQs). **Must stay the last module** in `lib.rs` (drivers' `impl_*!` macros are invoked there). |
 | `src/sram.rs` | feature `sram-all`: naked `__pre_init` clocking SRAM1-3 |
-| `src/config.rs` | `Config` (empty, `#[non_exhaustive]`) |
+| `src/config.rs` | `Config` (`clocks: ClockConfig`, `#[non_exhaustive]`) |
+| `src/gpio.rs` | `Flex`/`Input`/`Output`/`OutputOpenDrain`, `AnyPin` (u8 n = port*32 + pin), sealed `Pin`, `impl_pin!` (invoked in `chip.rs`), embedded-hal 1.0 digital impls; `gpio::init()` clocks IOCON + GPIO0/1 |
 | `src/fmt.rs` | `trace!`/`debug!`/…/`unwrap!`/`panic!` macros to defmt/log/nothing, from embassy-nxp. **Must stay the first module.** Use these in drivers, never `defmt::` directly. |
 | `memory.x` | `BOOT_HEADER` 0x0..0x200, `FLASH` from 0x200 (512 KB in all), RAM = SRAM0 + SRAM1 96 KB (see "Boot and memory"); ends with `INCLUDE lpc54616-boot.x` |
 | `lpc54616-boot.x` | **the boot header, built by the linker**: vector checksum + ECRP = 0xFFFFFFFF (see "Boot and memory") |
 | `build.rs` | `lpc54616-boot.x` always on the link path (also for dependents); `memory.x` on the **examples'** link path, and on dependents' only with feature `memory-x`. `-Tlink.x -Tdefmt.x --nmagic` for examples only. |
 | `.cargo/config.toml` | target thumbv7em-none-eabihf, runner `probe-rs run --chip LPC54616J512BD100` (no post-processing) |
-| `examples/blinky_pac.rs` | boot-path check: PWR LED blink with raw PAC writes + defmt-rtt. **Runs on the board** (3 Dec 2026). |
+| `examples/blinky_pac.rs` | boot-path check: PWR LED blink with raw PAC writes + defmt-rtt (its own LED code, no drivers). **Runs on the board** (3 Dec 2026). |
+| `examples/common/mod.rs` | `pwr_led!(p)`: the PWR LED via `gpio::Output` (keeps the 9 other matrix lines low) |
+| `examples/gpio_test.rs` | GPIO self-test on the bare legs PIO0_29/30 (pulls, push-pull, open-drain, Flex, reset on drop); ends "all passed" |
 
 Planned (efm32xg-hal style): `testsuite/` workspace member with `embedded-test` on-device tests
 (`~/Workspace/Projects/efm32xg-hal/testsuite` is the template).
@@ -168,7 +171,8 @@ and WWDT drivers.
   MAINCLKSELA/B `0/2`, SYSPLLCLKSEL 1, AHBCLKDIV 0, SYSPLLCTRL `0x82100`, STAT 1 (locked), NDEC `0x702`, PDEC
   `0xE2`, MDEC `0x21FFF` (values + REQ bits), MREG_VDOK `0xCFF` (VD3 up), PDRUNCFG0/1 `0x12B80540`/`0x20000087`,
   SYSOSCCTRL `0xA0` (bits 7/5 not in UM10912; preserved by `modify`).
-- The default config (FRO 12 MHz) after the change is **not yet re-run** on the board (`embassy_blinky` on CTIMER0).
+- Default config (FRO 12 MHz) through `clocks::init`, re-run on the board (3 Dec 2026): `embassy_blinky` on CTIMER0
+  logs "CPU 12 MHz" and 500 033 us by both the driver and DWT, identical to before the clock code.
 
 ## Driver plan (proposed order, from the planning notes)
 
@@ -176,7 +180,7 @@ and WWDT drivers.
 |---|---|---|---|
 | 1 | Boot path | `examples/blinky_pac.rs` | flash it (with the user's OK) to prove the boot header, VTOR relocation and RTT |
 | 2 | **clocks** (`init(Config)`) | Zephyr `board.c`, SDK `fsl_clock.c`/`fsl_power.c` | done, 180 MHz tested on the board (see "Clocks") |
-| 3 | **gpio** (+ `iocon` pin config) | embassy-nxp `src/gpio/lpc55.rs` | Output/Input/Flex/AnyPin, pin function mux for other drivers |
+| 3 | **gpio** (+ `iocon` pin config) | embassy-nxp `src/gpio/lpc55.rs` | done, tested on the board (see "GPIO"); pin function mux for other drivers still to add |
 | 4 | **time driver** (CTIMER done, tested on the board; RIT after clocks) | embassy-nxp `src/time_driver/*.rs`, efm32xg-hal `src/timer_le/efemb.rs` | see "Time driver" |
 | 5 | **pint** (`ExtiInput`-style async wait) | embassy-nxp `src/pint.rs` | 8 slots, INPUTMUX.PINTSEL; IST write only in edge mode |
 | 6 | **usart** (Flexcomm) blocking + async | embassy-nxp `src/usart/lpc55.rs` | FC0 is the console |
@@ -197,6 +201,27 @@ Local references:
 - NXP SDK headers/drivers: `~/Workspace/Projects/zephyrproject/modules/hal/nxp/mcux/mcux-sdk-ng/devices/LPC/LPC54000/`
   (LPC54616 has only headers; drivers under `LPC54628/drivers/` and `../../drivers/`).
 - Manuals (UM10912, datasheet, errata, Bosch M_CAN): paths in the PAC's CLAUDE.md. `pdftotext -layout` + grep.
+
+## GPIO
+
+Written 3 Dec 2026 (`src/gpio.rs`), embassy-rp/stm32-style on embassy-nxp LPC55's shape:
+- `Flex::new` sets FUNC 0, digital, invert off, OD off, DIR input; pull/slew/filter untouched. `Output::new` sets the
+  latch before DIR (no glitch). `OutputOpenDrain` = IOCON OD ("simulated open-drain") + output. Reads use `GPIO.b(n)`
+  (pin level), output state `GPIO.set(port)`; writes SET/CLR/NOT/DIRSET/DIRCLR only (atomic).
+- **Drop** = DIR input + IOCON written to its reset value `0x320` (type I: `0x340`, I2CSLEW = 1). Board read of every
+  port 0/1 IOCON: `0x360` (bit 6 reserved reads 1), PIO0_11/12 `0x366` (FUNC 6 = SWD).
+- Pin types (UM10912 10.5) by flat index, LQFP100 only: I = PIO0_13/14 (no pulls, true open-drain, bit 11 is
+  I2CFILTEROFF so OD is never written); A = PIO0_10..12, 15, 16, 23, 31, PIO1_0 (no slew). `set_pull`/`set_slew_rate`
+  do nothing where the field doesn't exist.
+- **SWD pins:** PIO0_11/12 singletons exist only with feature `swd-pins-as-gpio` (my choice of name, after
+  efm32xg-hal's `use_debug_pins`).
+- `Pull::{None, Up, Down, Repeater}`, `SlewRate::{Standard, Fast}`, `set_glitch_filter(on)` (filter is **off** at
+  reset: FILTEROFF = 1).
+- **Board test (3 Dec 2026):** `gpio_test` ends "all passed" (PIO0_29 IOCON reads `0x360` at reset; pulls incl.
+  repeater, push-pull against a pull-down, open-drain both ways, Flex latch vs direction, filter bit, reset on drop,
+  AnyPin). `embassy_blinky` through `pwr_led!`: DIR0 = `0x180`, DIR1 = `0x25C01060` (exactly the 10 LED-matrix pins),
+  timing unchanged.
+- Not done yet: a `pub(crate)` pin-function API for other drivers (with the first Flexcomm driver), async waits (PINT).
 
 ## Time driver
 
@@ -236,24 +261,25 @@ checks it) comes after the clock code; MRT/UTICK/RTC maybe later.
   flashes and runs it, defmt over RTT works. Flash reads back the linker's header (checksum word depends on the build, e.g. `0xDFFE3CAA`; ECRP
   `0xFFFFFFFF`); after a plain `probe-rs reset` (boot ROM path, no debugger setting PC) VTOR = `0x200` and PIO1_12
   keeps toggling. The board no longer runs the Zephyr firmware (reflash it from the Zephyr repo when needed).
-- Features: `rt` (default), `memory-x`, `sram-all`, `embassy`, `defmt`, `log`, `time-driver-ctimer0..4` (+ internal `_time-driver`).
+- Features: `rt` (default), `memory-x`, `sram-all`, `swd-pins-as-gpio`, `embassy`, `defmt`, `log`, `time-driver-ctimer0..4` (+ internal `_time-driver`).
 - **Time driver tested on the board (3 Dec 2026)**, FRO 12 MHz boot clocks:
   - `embassy_blinky` on CTIMER0 (AHB path): 500 ms timer = 500 033 us by the driver and by DWT, every period.
   - `embassy_blinky` on CTIMER4 (async bridge, FRO 12 MHz): 500 036 us by both.
   - `time_driver_wrap` on CTIMER4: timers across 2^31, 2^32 and 3*2^31 fire 43 us late, `now()` stays monotonic
     (~4286 reads / 10 ms), spin-only wrap to `0x2_0000_1f46` OK; ends "all passed".
 - **Clocks done**, 180 MHz from the crystal tested on the board (see "Clocks").
-- The board currently runs `clocks_pll` (harmless; the next `cargo run` replaces it).
+- The board currently runs `embassy_blinky` (CTIMER0, 12 MHz; harmless, the next `cargo run` replaces it).
+- **GPIO done**, tested on the board (see "GPIO").
 
 ## Next steps (for the next session)
 
-1. Re-run `embassy_blinky --features embassy,time-driver-ctimer0` (default 12 MHz config through the new
-   `clocks::init`): expect ~500 000 us both ways, as before. Then the RIT time driver.
-2. **GPIO** (Output/Input/Flex/AnyPin + IOCON), replacing the examples' raw PAC LED code (`examples/common/mod.rs`).
-3. Remaining open questions below; the rest of the driver plan.
+1. The RIT time driver (`time-driver-rit`, tick = system clock; see "Time driver").
+2. Remaining open questions below; the rest of the driver plan.
 
 Conventions that came up while scaffolding:
 - In `const` contexts use `core::assert!`: the crate-wide `assert!` from `fmt.rs` is defmt's, which isn't const.
-- The user approves each flash batch; don't record standing flash approval.
+- Flashing: `.claude/settings.local.json` (gitignored) allows `probe-rs run`, `timeout … probe-rs run` and
+  `cargo run --release --example` (user, 3 Dec 2026). Run them as single commands (log to a file, read it after),
+  so the allow rules match.
 - Peripheral reads on the board: never touch a block whose bus bridge or clock is off (ASYNC_SYSCON trap above;
   clock-gated blocks read as faults or 0).

@@ -8,9 +8,12 @@
 
 embassy_hal_internal::peripherals! {
     // GPIO: ports 0 and 1 are all the LQFP100 has (data sheet table 4), and all 64 pins are bonded out.
-    // PIO0_11/PIO0_12 are SWCLK/SWDIO.
+    // PIO0_11/PIO0_12 are SWCLK/SWDIO: only with `swd-pins-as-gpio`.
     PIO0_0, PIO0_1, PIO0_2, PIO0_3, PIO0_4, PIO0_5, PIO0_6, PIO0_7,
-    PIO0_8, PIO0_9, PIO0_10, PIO0_11, PIO0_12, PIO0_13, PIO0_14, PIO0_15,
+    PIO0_8, PIO0_9, PIO0_10,
+    #[cfg(feature = "swd-pins-as-gpio")] PIO0_11,
+    #[cfg(feature = "swd-pins-as-gpio")] PIO0_12,
+    PIO0_13, PIO0_14, PIO0_15,
     PIO0_16, PIO0_17, PIO0_18, PIO0_19, PIO0_20, PIO0_21, PIO0_22, PIO0_23,
     PIO0_24, PIO0_25, PIO0_26, PIO0_27, PIO0_28, PIO0_29, PIO0_30, PIO0_31,
     PIO1_0, PIO1_1, PIO1_2, PIO1_3, PIO1_4, PIO1_5, PIO1_6, PIO1_7,
@@ -106,3 +109,71 @@ embassy_hal_internal::interrupt_mod!(
     SMARTCARD0,
     SMARTCARD1,
 );
+
+// GPIO pins (`gpio.rs`).
+impl_pin!(PIO0_0, 0, 0);
+impl_pin!(PIO0_1, 0, 1);
+impl_pin!(PIO0_2, 0, 2);
+impl_pin!(PIO0_3, 0, 3);
+impl_pin!(PIO0_4, 0, 4);
+impl_pin!(PIO0_5, 0, 5);
+impl_pin!(PIO0_6, 0, 6);
+impl_pin!(PIO0_7, 0, 7);
+impl_pin!(PIO0_8, 0, 8);
+impl_pin!(PIO0_9, 0, 9);
+impl_pin!(PIO0_10, 0, 10);
+#[cfg(feature = "swd-pins-as-gpio")]
+impl_pin!(PIO0_11, 0, 11);
+#[cfg(feature = "swd-pins-as-gpio")]
+impl_pin!(PIO0_12, 0, 12);
+impl_pin!(PIO0_13, 0, 13);
+impl_pin!(PIO0_14, 0, 14);
+impl_pin!(PIO0_15, 0, 15);
+impl_pin!(PIO0_16, 0, 16);
+impl_pin!(PIO0_17, 0, 17);
+impl_pin!(PIO0_18, 0, 18);
+impl_pin!(PIO0_19, 0, 19);
+impl_pin!(PIO0_20, 0, 20);
+impl_pin!(PIO0_21, 0, 21);
+impl_pin!(PIO0_22, 0, 22);
+impl_pin!(PIO0_23, 0, 23);
+impl_pin!(PIO0_24, 0, 24);
+impl_pin!(PIO0_25, 0, 25);
+impl_pin!(PIO0_26, 0, 26);
+impl_pin!(PIO0_27, 0, 27);
+impl_pin!(PIO0_28, 0, 28);
+impl_pin!(PIO0_29, 0, 29);
+impl_pin!(PIO0_30, 0, 30);
+impl_pin!(PIO0_31, 0, 31);
+impl_pin!(PIO1_0, 1, 0);
+impl_pin!(PIO1_1, 1, 1);
+impl_pin!(PIO1_2, 1, 2);
+impl_pin!(PIO1_3, 1, 3);
+impl_pin!(PIO1_4, 1, 4);
+impl_pin!(PIO1_5, 1, 5);
+impl_pin!(PIO1_6, 1, 6);
+impl_pin!(PIO1_7, 1, 7);
+impl_pin!(PIO1_8, 1, 8);
+impl_pin!(PIO1_9, 1, 9);
+impl_pin!(PIO1_10, 1, 10);
+impl_pin!(PIO1_11, 1, 11);
+impl_pin!(PIO1_12, 1, 12);
+impl_pin!(PIO1_13, 1, 13);
+impl_pin!(PIO1_14, 1, 14);
+impl_pin!(PIO1_15, 1, 15);
+impl_pin!(PIO1_16, 1, 16);
+impl_pin!(PIO1_17, 1, 17);
+impl_pin!(PIO1_18, 1, 18);
+impl_pin!(PIO1_19, 1, 19);
+impl_pin!(PIO1_20, 1, 20);
+impl_pin!(PIO1_21, 1, 21);
+impl_pin!(PIO1_22, 1, 22);
+impl_pin!(PIO1_23, 1, 23);
+impl_pin!(PIO1_24, 1, 24);
+impl_pin!(PIO1_25, 1, 25);
+impl_pin!(PIO1_26, 1, 26);
+impl_pin!(PIO1_27, 1, 27);
+impl_pin!(PIO1_28, 1, 28);
+impl_pin!(PIO1_29, 1, 29);
+impl_pin!(PIO1_30, 1, 30);
+impl_pin!(PIO1_31, 1, 31);

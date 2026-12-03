@@ -1,0 +1,724 @@
+//! General-purpose input/output.
+//!
+//! Embassy-style runtime drivers: [`Output`], [`OutputOpenDrain`], [`Input`] and [`Flex`] (any of these, switchable at
+//! runtime), all taking a pin singleton or an [`AnyPin`]:
+//!
+//! ```rust,ignore
+//! let p = lpc54616_hal::init(Default::default());
+//! let mut led = Output::new(p.PIO1_12, Level::Low);
+//! let button = Input::new(p.PIO0_4, Pull::Up);
+//! led.set_level(button.get_level());
+//! ```
+//!
+//! A pin is a flat index n = port * 32 + pin, as in the PAC (`IOCON.pin(n)`, `GPIO.b(n)`). The LQFP100 package has
+//! ports 0 and 1 only, all 64 pins bonded out.
+//!
+//! # Pin types (UM10912 10.5)
+//!
+//! - **D** (most pins): everything below applies.
+//! - **A** (PIO0_10..12, PIO0_15, PIO0_16, PIO0_23, PIO0_31, PIO1_0; they have an ADC input): no slew rate control,
+//!   [`Flex::set_slew_rate`] does nothing.
+//! - **I** (PIO0_13, PIO0_14; I2C pads): true open-drain, so they never drive high, even as an [`Output`]; no pull
+//!   resistors, [`Flex::set_pull`] does nothing; no slew rate control.
+//!
+//! # Debug pins
+//!
+//! PIO0_11 (SWCLK) and PIO0_12 (SWDIO) reset to their SWD function. Using them as GPIO cuts the debugger off, so
+//! their singletons exist only with the `swd-pins-as-gpio` feature.
+//!
+//! # Dropping a driver
+//!
+//! Dropping a [`Flex`] (or anything built on it) makes the pin an input and puts its IOCON register back to the
+//! reset value: GPIO function, digital, pull-up, glitch filter off.
+
+#![macro_use]
+
+use core::convert::Infallible;
+
+use embassy_hal_internal::{Peri, PeripheralType, impl_peripheral};
+
+use crate::pac;
+use crate::pac::iocon::regs::Pio;
+use crate::pac::iocon::vals::{Digimode, Func, Mode, Slew};
+
+/// Clocks IOCON and GPIO ports 0 and 1. Called by [`crate::init`].
+pub(crate) fn init() {
+    pac::SYSCON.ahbclkctrlset0().write(|w| {
+        w.set_iocon(true);
+        w.set_gpio0(true);
+        w.set_gpio1(true);
+    });
+}
+
+/// A digital level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Level {
+    /// Low.
+    Low,
+    /// High.
+    High,
+}
+
+impl From<bool> for Level {
+    fn from(high: bool) -> Self {
+        if high { Level::High } else { Level::Low }
+    }
+}
+
+impl From<Level> for bool {
+    fn from(level: Level) -> Self {
+        level == Level::High
+    }
+}
+
+impl core::ops::Not for Level {
+    type Output = Level;
+
+    fn not(self) -> Level {
+        match self {
+            Level::Low => Level::High,
+            Level::High => Level::Low,
+        }
+    }
+}
+
+/// On-chip pull resistor (IOCON MODE). Type I pins have none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Pull {
+    /// No pull resistor.
+    None,
+    /// Pull-up (the reset state).
+    Up,
+    /// Pull-down.
+    Down,
+    /// Repeater (bus keeper): pull-up while the pin is high, pull-down while it is low.
+    Repeater,
+}
+
+/// Output slew rate (IOCON SLEW). Type D pins only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum SlewRate {
+    /// Slower edges, so more outputs can switch at once (the reset state).
+    Standard,
+    /// Faster edges (data sheet for figures).
+    Fast,
+}
+
+/// IOCON pin type (UM10912 10.5), see the module docs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PinType {
+    D,
+    A,
+    I,
+}
+
+impl PinType {
+    /// The type of pin n on the LQFP100 (UM10912 tables 252, 253, 255).
+    const fn of(n: u8) -> PinType {
+        match n {
+            13 | 14 => PinType::I,
+            10..=12 | 15 | 16 | 23 | 31 | 32 => PinType::A,
+            _ => PinType::D,
+        }
+    }
+}
+
+/// A GPIO pin in any mode, switchable at runtime.
+pub struct Flex<'d> {
+    pin: Peri<'d, AnyPin>,
+}
+
+impl<'d> Flex<'d> {
+    /// Takes the pin as a GPIO input (GPIO function, digital, input buffer on; pull resistor, slew rate and glitch
+    /// filter unchanged).
+    #[inline]
+    pub fn new(pin: Peri<'d, impl Pin>) -> Self {
+        let pin: Peri<'d, AnyPin> = pin.into();
+        gpio().dirclr(pin.port()).write_value(pin.bit());
+        pin.iocon().modify(|w| {
+            w.set_func(Func::Alt0);
+            w.set_digimode(Digimode::Digital);
+            w.set_invert(false);
+            if pin.pin_type() != PinType::I {
+                w.set_od(false);
+            }
+        });
+        Self { pin }
+    }
+
+    /// The pin's flat index, port * 32 + pin.
+    #[inline]
+    pub fn pin_index(&self) -> u8 {
+        self.pin.n
+    }
+
+    /// Makes the pin an input.
+    #[inline]
+    pub fn set_as_input(&mut self) {
+        gpio().dirclr(self.pin.port()).write_value(self.pin.bit());
+    }
+
+    /// Makes the pin a push-pull output, driving its output level (see [`Flex::set_level`]). Set the level first to
+    /// avoid a glitch.
+    #[inline]
+    pub fn set_as_output(&mut self) {
+        self.set_open_drain(false);
+        gpio().dirset(self.pin.port()).write_value(self.pin.bit());
+    }
+
+    /// Makes the pin an open-drain output: low drives low, high lets go (the pull resistor, if any, or an external
+    /// one pulls it up). The input still reads the pin.
+    #[inline]
+    pub fn set_as_open_drain(&mut self) {
+        self.set_open_drain(true);
+        gpio().dirset(self.pin.port()).write_value(self.pin.bit());
+    }
+
+    /// IOCON OD ("simulated open-drain" on type D and A pins). Type I pins are open-drain anyway, and their bit 11
+    /// is I2CFILTEROFF instead.
+    fn set_open_drain(&mut self, od: bool) {
+        if self.pin.pin_type() != PinType::I {
+            self.pin.iocon().modify(|w| w.set_od(od));
+        }
+    }
+
+    /// Sets the pull resistor. Does nothing on type I pins (PIO0_13, PIO0_14).
+    #[inline]
+    pub fn set_pull(&mut self, pull: Pull) {
+        if self.pin.pin_type() != PinType::I {
+            self.pin.iocon().modify(|w| {
+                w.set_mode(match pull {
+                    Pull::None => Mode::Inactive,
+                    Pull::Up => Mode::PullUp,
+                    Pull::Down => Mode::PullDown,
+                    Pull::Repeater => Mode::Repeater,
+                })
+            });
+        }
+    }
+
+    /// Sets the output slew rate. Type D pins only; does nothing on the others.
+    #[inline]
+    pub fn set_slew_rate(&mut self, slew: SlewRate) {
+        if self.pin.pin_type() == PinType::D {
+            self.pin.iocon().modify(|w| {
+                w.set_slew(match slew {
+                    SlewRate::Standard => Slew::Standard,
+                    SlewRate::Fast => Slew::Fast,
+                })
+            });
+        }
+    }
+
+    /// Turns the input glitch filter (pulses below about 10 ns) on or off. It is off at reset.
+    #[inline]
+    pub fn set_glitch_filter(&mut self, on: bool) {
+        self.pin.iocon().modify(|w| w.set_filteroff(!on));
+    }
+
+    /// Whether the pin is high (its level, whatever the direction).
+    #[inline]
+    pub fn is_high(&self) -> bool {
+        gpio().b(self.pin.n as usize).read().pbyte()
+    }
+
+    /// Whether the pin is low.
+    #[inline]
+    pub fn is_low(&self) -> bool {
+        !self.is_high()
+    }
+
+    /// The pin level.
+    #[inline]
+    pub fn get_level(&self) -> Level {
+        self.is_high().into()
+    }
+
+    /// Sets the output level to high.
+    #[inline]
+    pub fn set_high(&mut self) {
+        gpio().set(self.pin.port()).write_value(self.pin.bit());
+    }
+
+    /// Sets the output level to low.
+    #[inline]
+    pub fn set_low(&mut self) {
+        gpio().clr(self.pin.port()).write_value(self.pin.bit());
+    }
+
+    /// Sets the output level.
+    #[inline]
+    pub fn set_level(&mut self, level: Level) {
+        match level {
+            Level::Low => self.set_low(),
+            Level::High => self.set_high(),
+        }
+    }
+
+    /// Inverts the output level.
+    #[inline]
+    pub fn toggle(&mut self) {
+        gpio().not(self.pin.port()).write_value(self.pin.bit());
+    }
+
+    /// Whether the output level is high (what the pin drives, or would drive as an output).
+    #[inline]
+    pub fn is_set_high(&self) -> bool {
+        gpio().set(self.pin.port()).read() & self.pin.bit() != 0
+    }
+
+    /// Whether the output level is low.
+    #[inline]
+    pub fn is_set_low(&self) -> bool {
+        !self.is_set_high()
+    }
+
+    /// The output level.
+    #[inline]
+    pub fn get_output_level(&self) -> Level {
+        self.is_set_high().into()
+    }
+}
+
+impl Drop for Flex<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        gpio().dirclr(self.pin.port()).write_value(self.pin.bit());
+        self.pin.iocon().write_value(reset_value(self.pin.pin_type()));
+    }
+}
+
+/// IOCON reset value (UM10912 table 251): GPIO function, pull-up, digital, filter off; type I pins have no pull and
+/// I2CSLEW = 1 (GPIO mode). The SWD pins reset to FUNC 6, but once a driver had them they stay GPIO.
+fn reset_value(t: PinType) -> Pio {
+    let mut v = Pio(0);
+    v.set_func(Func::Alt0);
+    v.set_digimode(Digimode::Digital);
+    v.set_filteroff(true);
+    if t == PinType::I {
+        v.set_i2cslew(true);
+    } else {
+        v.set_mode(Mode::PullUp);
+    }
+    v
+}
+
+/// A GPIO input.
+pub struct Input<'d> {
+    pin: Flex<'d>,
+}
+
+impl<'d> Input<'d> {
+    /// Takes the pin as an input with the given pull resistor.
+    #[inline]
+    pub fn new(pin: Peri<'d, impl Pin>, pull: Pull) -> Self {
+        let mut pin = Flex::new(pin);
+        pin.set_pull(pull);
+        Self { pin }
+    }
+
+    /// Whether the pin is high.
+    #[inline]
+    pub fn is_high(&self) -> bool {
+        self.pin.is_high()
+    }
+
+    /// Whether the pin is low.
+    #[inline]
+    pub fn is_low(&self) -> bool {
+        self.pin.is_low()
+    }
+
+    /// The pin level.
+    #[inline]
+    pub fn get_level(&self) -> Level {
+        self.pin.get_level()
+    }
+
+    /// Sets the pull resistor.
+    #[inline]
+    pub fn set_pull(&mut self, pull: Pull) {
+        self.pin.set_pull(pull)
+    }
+
+    /// Turns the input glitch filter on or off.
+    #[inline]
+    pub fn set_glitch_filter(&mut self, on: bool) {
+        self.pin.set_glitch_filter(on)
+    }
+}
+
+/// A push-pull GPIO output.
+pub struct Output<'d> {
+    pin: Flex<'d>,
+}
+
+impl<'d> Output<'d> {
+    /// Takes the pin as an output, driving `initial` from the start.
+    #[inline]
+    pub fn new(pin: Peri<'d, impl Pin>, initial: Level) -> Self {
+        let mut pin = Flex::new(pin);
+        pin.set_level(initial);
+        pin.set_as_output();
+        Self { pin }
+    }
+
+    /// Sets the output high.
+    #[inline]
+    pub fn set_high(&mut self) {
+        self.pin.set_high()
+    }
+
+    /// Sets the output low.
+    #[inline]
+    pub fn set_low(&mut self) {
+        self.pin.set_low()
+    }
+
+    /// Sets the output level.
+    #[inline]
+    pub fn set_level(&mut self, level: Level) {
+        self.pin.set_level(level)
+    }
+
+    /// Inverts the output.
+    #[inline]
+    pub fn toggle(&mut self) {
+        self.pin.toggle()
+    }
+
+    /// Whether the output is set high.
+    #[inline]
+    pub fn is_set_high(&self) -> bool {
+        self.pin.is_set_high()
+    }
+
+    /// Whether the output is set low.
+    #[inline]
+    pub fn is_set_low(&self) -> bool {
+        self.pin.is_set_low()
+    }
+
+    /// The output level.
+    #[inline]
+    pub fn get_output_level(&self) -> Level {
+        self.pin.get_output_level()
+    }
+
+    /// Sets the slew rate (type D pins only).
+    #[inline]
+    pub fn set_slew_rate(&mut self, slew: SlewRate) {
+        self.pin.set_slew_rate(slew)
+    }
+}
+
+/// An open-drain GPIO output: low drives low, high lets go. The pull resistor stays as it was (pull-up at reset).
+pub struct OutputOpenDrain<'d> {
+    pin: Flex<'d>,
+}
+
+impl<'d> OutputOpenDrain<'d> {
+    /// Takes the pin as an open-drain output, at `initial` from the start.
+    #[inline]
+    pub fn new(pin: Peri<'d, impl Pin>, initial: Level) -> Self {
+        let mut pin = Flex::new(pin);
+        pin.set_level(initial);
+        pin.set_as_open_drain();
+        Self { pin }
+    }
+
+    /// Lets go of the pin.
+    #[inline]
+    pub fn set_high(&mut self) {
+        self.pin.set_high()
+    }
+
+    /// Drives the pin low.
+    #[inline]
+    pub fn set_low(&mut self) {
+        self.pin.set_low()
+    }
+
+    /// Sets the output level.
+    #[inline]
+    pub fn set_level(&mut self, level: Level) {
+        self.pin.set_level(level)
+    }
+
+    /// Inverts the output.
+    #[inline]
+    pub fn toggle(&mut self) {
+        self.pin.toggle()
+    }
+
+    /// Whether the output is set high (let go).
+    #[inline]
+    pub fn is_set_high(&self) -> bool {
+        self.pin.is_set_high()
+    }
+
+    /// Whether the output is set low.
+    #[inline]
+    pub fn is_set_low(&self) -> bool {
+        self.pin.is_set_low()
+    }
+
+    /// The output level.
+    #[inline]
+    pub fn get_output_level(&self) -> Level {
+        self.pin.get_output_level()
+    }
+
+    /// Whether the pin is high (something else may hold it low).
+    #[inline]
+    pub fn is_high(&self) -> bool {
+        self.pin.is_high()
+    }
+
+    /// Whether the pin is low.
+    #[inline]
+    pub fn is_low(&self) -> bool {
+        self.pin.is_low()
+    }
+
+    /// The pin level.
+    #[inline]
+    pub fn get_level(&self) -> Level {
+        self.pin.get_level()
+    }
+
+    /// Sets the pull resistor.
+    #[inline]
+    pub fn set_pull(&mut self, pull: Pull) {
+        self.pin.set_pull(pull)
+    }
+}
+
+#[inline(always)]
+fn gpio() -> pac::gpio::Gpio {
+    pac::GPIO
+}
+
+pub(crate) trait SealedPin {
+    /// Flat index, port * 32 + pin.
+    fn n(&self) -> u8;
+
+    #[inline]
+    fn port(&self) -> usize {
+        (self.n() / 32) as usize
+    }
+
+    #[inline]
+    fn bit(&self) -> u32 {
+        1 << (self.n() % 32)
+    }
+
+    #[inline]
+    fn pin_type(&self) -> PinType {
+        PinType::of(self.n())
+    }
+
+    #[inline]
+    fn iocon(&self) -> pac::common::Reg<Pio, pac::common::RW> {
+        pac::IOCON.pin(self.n() as usize)
+    }
+}
+
+/// A GPIO pin (sealed).
+#[allow(private_bounds)]
+pub trait Pin: PeripheralType + Into<AnyPin> + SealedPin + Sized + 'static {
+    /// Port number.
+    #[inline]
+    fn pin_port(&self) -> u8 {
+        self.n() / 32
+    }
+
+    /// Pin number within the port.
+    #[inline]
+    fn pin_number(&self) -> u8 {
+        self.n() % 32
+    }
+}
+
+/// Any GPIO pin, type-erased: `p.PIO1_12.into()`.
+pub struct AnyPin {
+    n: u8,
+}
+
+impl AnyPin {
+    /// Makes a pin out of thin air.
+    ///
+    /// # Safety
+    ///
+    /// Nothing else may use pin `port * 32 + pin` meanwhile. Only ports 0 and 1 exist on the LQFP100.
+    #[inline]
+    pub unsafe fn steal(port: u8, pin: u8) -> Peri<'static, Self> {
+        assert!(port < 2 && pin < 32);
+        // SAFETY: the caller's.
+        unsafe { Peri::new_unchecked(Self { n: port * 32 + pin }) }
+    }
+}
+
+impl_peripheral!(AnyPin);
+
+impl SealedPin for AnyPin {
+    #[inline]
+    fn n(&self) -> u8 {
+        self.n
+    }
+}
+
+impl Pin for AnyPin {}
+
+/// `impl_pin!(PIO1_12, 1, 12)`, invoked from `chip.rs`.
+macro_rules! impl_pin {
+    ($name:ident, $port:expr, $pin:expr) => {
+        impl crate::gpio::SealedPin for crate::peripherals::$name {
+            #[inline]
+            fn n(&self) -> u8 {
+                $port * 32 + $pin
+            }
+        }
+
+        impl crate::gpio::Pin for crate::peripherals::$name {}
+
+        impl From<crate::peripherals::$name> for crate::gpio::AnyPin {
+            #[inline]
+            fn from(pin: crate::peripherals::$name) -> Self {
+                use crate::gpio::SealedPin;
+                crate::gpio::AnyPin::from_n(pin.n())
+            }
+        }
+    };
+}
+
+impl AnyPin {
+    #[inline]
+    pub(crate) const fn from_n(n: u8) -> Self {
+        Self { n }
+    }
+}
+
+// ==== embedded-hal 1.0 =================================================================================================
+
+impl embedded_hal::digital::ErrorType for Flex<'_> {
+    type Error = Infallible;
+}
+
+impl embedded_hal::digital::InputPin for Flex<'_> {
+    #[inline]
+    fn is_high(&mut self) -> Result<bool, Infallible> {
+        Ok(Flex::is_high(self))
+    }
+
+    #[inline]
+    fn is_low(&mut self) -> Result<bool, Infallible> {
+        Ok(Flex::is_low(self))
+    }
+}
+
+impl embedded_hal::digital::OutputPin for Flex<'_> {
+    #[inline]
+    fn set_high(&mut self) -> Result<(), Infallible> {
+        Flex::set_high(self);
+        Ok(())
+    }
+
+    #[inline]
+    fn set_low(&mut self) -> Result<(), Infallible> {
+        Flex::set_low(self);
+        Ok(())
+    }
+}
+
+impl embedded_hal::digital::StatefulOutputPin for Flex<'_> {
+    #[inline]
+    fn is_set_high(&mut self) -> Result<bool, Infallible> {
+        Ok(Flex::is_set_high(self))
+    }
+
+    #[inline]
+    fn is_set_low(&mut self) -> Result<bool, Infallible> {
+        Ok(Flex::is_set_low(self))
+    }
+
+    #[inline]
+    fn toggle(&mut self) -> Result<(), Infallible> {
+        Flex::toggle(self);
+        Ok(())
+    }
+}
+
+impl embedded_hal::digital::ErrorType for Input<'_> {
+    type Error = Infallible;
+}
+
+impl embedded_hal::digital::InputPin for Input<'_> {
+    #[inline]
+    fn is_high(&mut self) -> Result<bool, Infallible> {
+        Ok(Input::is_high(self))
+    }
+
+    #[inline]
+    fn is_low(&mut self) -> Result<bool, Infallible> {
+        Ok(Input::is_low(self))
+    }
+}
+
+macro_rules! impl_eh_output {
+    ($ty:ident) => {
+        impl embedded_hal::digital::ErrorType for $ty<'_> {
+            type Error = Infallible;
+        }
+
+        impl embedded_hal::digital::OutputPin for $ty<'_> {
+            #[inline]
+            fn set_high(&mut self) -> Result<(), Infallible> {
+                $ty::set_high(self);
+                Ok(())
+            }
+
+            #[inline]
+            fn set_low(&mut self) -> Result<(), Infallible> {
+                $ty::set_low(self);
+                Ok(())
+            }
+        }
+
+        impl embedded_hal::digital::StatefulOutputPin for $ty<'_> {
+            #[inline]
+            fn is_set_high(&mut self) -> Result<bool, Infallible> {
+                Ok($ty::is_set_high(self))
+            }
+
+            #[inline]
+            fn is_set_low(&mut self) -> Result<bool, Infallible> {
+                Ok($ty::is_set_low(self))
+            }
+
+            #[inline]
+            fn toggle(&mut self) -> Result<(), Infallible> {
+                $ty::toggle(self);
+                Ok(())
+            }
+        }
+    };
+}
+
+impl_eh_output!(Output);
+impl_eh_output!(OutputOpenDrain);
+
+impl embedded_hal::digital::InputPin for OutputOpenDrain<'_> {
+    #[inline]
+    fn is_high(&mut self) -> Result<bool, Infallible> {
+        Ok(OutputOpenDrain::is_high(self))
+    }
+
+    #[inline]
+    fn is_low(&mut self) -> Result<bool, Infallible> {
+        Ok(OutputOpenDrain::is_low(self))
+    }
+}

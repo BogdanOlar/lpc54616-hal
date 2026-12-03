@@ -58,6 +58,10 @@ memory-x = []
 ## RAM reaches further with no `__pre_init` at all. Only one `__pre_init` can exist: a firmware that needs its own
 ## leaves this off and enables the banks there (see `src/sram.rs`).
 sram-all = ["rt"]
+## Make the PIO0_11 (SWCLK) and PIO0_12 (SWDIO) singletons available, so they can be used as GPIO or for another
+## function. Doing so cuts off the debugger (recover by holding ISP low at reset): without this feature they are
+## left out of `Peripherals` and keep their SWD function.
+swd-pins-as-gpio = []
 ## Async drivers and `embedded-hal-async` impls, built on `embassy-sync` wakers. Needs no executor of its own: any
 ## async runtime works, though Embassy is the target. Blocking drivers are always built.
 embassy = ["dep:embassy-sync", "dep:embassy-futures", "dep:embedded-hal-async"]
@@ -119,3 +123,6 @@ required-features = ["embassy", "time-driver-ctimer4"]
 [[example]]
 name = "clocks_pll"
 required-features = ["embassy", "time-driver-ctimer4"]
+
+[[example]]
+name = "gpio_test"

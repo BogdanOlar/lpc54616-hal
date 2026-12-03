@@ -23,6 +23,7 @@ pub(crate) mod fmt;
 
 pub mod clocks;
 pub mod config;
+pub mod gpio;
 #[cfg(feature = "sram-all")]
 mod sram;
 
@@ -119,6 +120,7 @@ pub fn init(config: Config) -> Peripherals {
     let peripherals = Peripherals::take();
 
     clocks::init(&config.clocks);
+    gpio::init();
 
     #[cfg(feature = "_time-driver")]
     time_driver::init();
