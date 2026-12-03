@@ -38,10 +38,30 @@ enum Pins {
 
 /// Data sheet table 2 (ordering options): every LPC54616.
 const CHIPS: &[Chip] = &[
-    Chip { feature: "lpc54616j512bd100", pins: Pins::P100, flash_kb: 512, sram23: true },
-    Chip { feature: "lpc54616j512et100", pins: Pins::P100, flash_kb: 512, sram23: true },
-    Chip { feature: "lpc54616j256et180", pins: Pins::P180, flash_kb: 256, sram23: false },
-    Chip { feature: "lpc54616j512bd208", pins: Pins::P208, flash_kb: 512, sram23: true },
+    Chip {
+        feature: "lpc54616j512bd100",
+        pins: Pins::P100,
+        flash_kb: 512,
+        sram23: true,
+    },
+    Chip {
+        feature: "lpc54616j512et100",
+        pins: Pins::P100,
+        flash_kb: 512,
+        sram23: true,
+    },
+    Chip {
+        feature: "lpc54616j256et180",
+        pins: Pins::P180,
+        flash_kb: 256,
+        sram23: false,
+    },
+    Chip {
+        feature: "lpc54616j512bd208",
+        pins: Pins::P208,
+        flash_kb: 512,
+        sram23: true,
+    },
 ];
 
 fn feature(name: &str) -> bool {
@@ -89,7 +109,11 @@ fn main() {
     // memory.x is written for 512 KB of flash; only the flash length depends on the chip.
     let memory_x = include_str!("memory.x");
     let flash_512 = "LENGTH = 512K - 0x200";
-    assert_eq!(memory_x.matches(flash_512).count(), 1, "memory.x: FLASH length not found");
+    assert_eq!(
+        memory_x.matches(flash_512).count(),
+        1,
+        "memory.x: FLASH length not found"
+    );
     let memory_x = memory_x.replace(flash_512, &format!("LENGTH = {}K - 0x200", chip.flash_kb));
 
     let examples = out.join("examples");

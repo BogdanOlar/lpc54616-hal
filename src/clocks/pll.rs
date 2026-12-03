@@ -61,7 +61,11 @@ pub(crate) const fn find(fin: u32, fout: u32) -> Result<PllDividers, PllError> {
     let mut p = 0;
     while p <= P_MAX {
         if p != 2 && p != 4 {
-            let fcco = if p == 0 { fout as u64 } else { fout as u64 * 2 * p as u64 };
+            let fcco = if p == 0 {
+                fout as u64
+            } else {
+                fout as u64 * 2 * p as u64
+            };
             if fcco >= FCCO_MIN && fcco <= FCCO_MAX {
                 let mut n = 1;
                 while n <= N_MAX {

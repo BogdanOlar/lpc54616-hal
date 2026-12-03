@@ -273,7 +273,8 @@ pub(crate) fn init(config: &ClockConfig) {
 
     // 2. Voltages and flash wait states for the new system clock.
     set_voltages(plan.freqs.ahb_clk);
-    sys.flashcfg().modify(|w| w.set_flashtim(flash_wait_states(plan.freqs.ahb_clk)));
+    sys.flashcfg()
+        .modify(|w| w.set_flashtim(flash_wait_states(plan.freqs.ahb_clk)));
 
     // 3. Clock sources. The PLL isn't in use now; power it down whatever comes next.
     sys.pdruncfgset0().write(|w| w.set_pden_sys_pll(true));

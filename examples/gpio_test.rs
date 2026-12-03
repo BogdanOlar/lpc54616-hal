@@ -65,7 +65,9 @@ fn main() -> ! {
         assert!(pin.get_output_level() == Level::High);
         assert!(pac::GPIO.b(29).read().pbyte(), "toggle");
         // Against the pull-down: a push-pull high must win.
-        pac::IOCON.pin(29).modify(|w| w.set_mode(pac::iocon::vals::Mode::PullDown));
+        pac::IOCON
+            .pin(29)
+            .modify(|w| w.set_mode(pac::iocon::vals::Mode::PullDown));
         settle();
         assert!(pac::GPIO.b(29).read().pbyte(), "drives high against pull-down");
         info!("push-pull output: ok");
