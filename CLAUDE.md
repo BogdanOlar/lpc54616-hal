@@ -1,0 +1,239 @@
+# lpc54616-hal: context for working on this repo
+
+HAL for the **NXP LPC54616** (Cortex-M4F, 180 MHz max) on top of the user's own chiptool PAC,
+`~/Workspace/Projects/lpc54616-pac` (path dependency). Created 3 Dec 2026 as a scaffold: no drivers yet.
+
+## Why this crate exists
+
+- It's step 2 of a **Rust + Embassy firmware** for the Waveshare USB-CAN-FD-B (**LPC54616J512BD100**, LQFP100),
+  replacing the Zephyr firmware in `~/Workspace/Projects/zephyr-waveshare-usb-can-fd`.
+- Planning notes (ecosystem check, throughput analysis, board traps, driver list):
+  **`/home/bogdan/Workspace/Doc/Wavweshare USB-CAN-FD-B/project/rust-embassy.md`**. Keep adding findings there too.
+- The PAC's `CLAUDE.md` (and `footguns.md`) explain every PAC naming decision and register trap. Read the PAC
+  section of the register you're driving before writing a driver: the WARNINGs in the PAC docs are there for this
+  crate.
+- No existing HAL covers this chip usefully (`lpc546xx-hal` is dead, `embassy-nxp` has no LPC546xx). If this goes
+  well, contributing an LPC546xx chip to `nxp-pac`/`embassy-nxp` is a possible later step, so stay close to
+  embassy-nxp's shapes and names where it costs nothing.
+
+## Design decisions (user, 3 Dec 2026)
+
+| Topic | Decision |
+|---|---|
+| Embassy vs stand-alone | Every driver has a **blocking API, always built**. Feature **`embassy`** adds the async APIs and `embedded-hal-async` impls (wakers from `embassy-sync`; no executor dependency). Time driver behind **`time-driver-*`** features, independent of `embassy` (blocking code may use `embassy-time` too). |
+| Interrupts | **`bind_interrupts!`** (embassy typelevel interrupts, `embassy-hal-internal::interrupt_mod!`). The app owns every vector; drivers take `impl Binding<Irq, InterruptHandler<T>>`. The HAL never defines an `#[interrupt]` itself, except the time driver's when its feature is on. Stand-alone users can write their own handler for any vector. |
+| Driver API | **Embassy-style runtime**, not typestate: `Output::new(p.PIO1_12, Level::Low, …)`, `Input`, `Flex`, `AnyPin` holding a `u8` n = port*32 + pin (the PAC's flat `iocon.pin(n)` / `gpio.b(n)` index). Drivers take `Peri<'d, T>`; instance traits sealed; `impl_*!` macros per instance, invoked from `chip.rs`. |
+| Clocks | **`init(Config)`** sets up clocks (main clock, PLL, voltage, flash wait states) and stores the resulting frequencies in a global that drivers read. `Config::default()` = leave the boot ROM state (FRO 12 MHz). |
+
+Not decided yet: see "Open questions".
+
+## Layout
+
+| Path | What |
+|---|---|
+| `src/lib.rs` | crate docs, `bind_interrupts!` (copied from embassy-nxp), `init(Config)`, re-exports (`pac`, `Peri`, `PeripheralType`, `interrupt`, `peripherals`) |
+| `src/chip.rs` | hand-written `peripherals!` singleton list + `interrupt_mod!` (all 53 PAC IRQs). **Must stay the last module** in `lib.rs` (drivers' `impl_*!` macros are invoked there). |
+| `src/sram.rs` | feature `sram-all`: naked `__pre_init` clocking SRAM1-3 |
+| `src/config.rs` | `Config` (empty, `#[non_exhaustive]`) |
+| `src/fmt.rs` | `trace!`/`debug!`/…/`unwrap!`/`panic!` macros to defmt/log/nothing, from embassy-nxp. **Must stay the first module.** Use these in drivers, never `defmt::` directly. |
+| `memory.x` | `BOOT_HEADER` 0x0..0x200, `FLASH` from 0x200 (512 KB in all), RAM = SRAM0 + SRAM1 96 KB (see "Boot and memory"); ends with `INCLUDE lpc54616-boot.x` |
+| `lpc54616-boot.x` | **the boot header, built by the linker**: vector checksum + ECRP = 0xFFFFFFFF (see "Boot and memory") |
+| `build.rs` | `lpc54616-boot.x` always on the link path (also for dependents); `memory.x` on the **examples'** link path, and on dependents' only with feature `memory-x`. `-Tlink.x -Tdefmt.x --nmagic` for examples only. |
+| `.cargo/config.toml` | target thumbv7em-none-eabihf, runner `probe-rs run --chip LPC54616J512BD100` (no post-processing) |
+| `examples/blinky_pac.rs` | boot-path check: PWR LED blink with raw PAC writes + defmt-rtt. **Runs on the board** (3 Dec 2026). |
+
+Planned (efm32xg-hal style): `testsuite/` workspace member with `embedded-test` on-device tests
+(`~/Workspace/Projects/efm32xg-hal/testsuite` is the template).
+
+## Workflow
+
+- `cargo build` (lib), `cargo build --features defmt,embassy`, `cargo build --no-default-features`,
+  `cargo clippy --features defmt,embassy`, `cargo build --release --example <x>`: all must stay warning-free
+  (they are now). Docs: `cargo doc --features defmt,embassy` (the only warnings come from the PAC's README URLs).
+- `cargo run --release --example <x>` flashes with probe-rs. **Ask the user before flashing** (not yet
+  pre-approved for this repo).
+- Reading registers on the running board is fine (`probe-rs read --chip LPC54616J512BD100 --protocol swd b32
+  <addr> <words>`); writing needs the user's OK. Never touch the EEPROM (`0x40108000`) or the ECRP word.
+- PAC problems are fixed **in the PAC** (`svd/LPC54616.yaml` + `./update.sh`, see its CLAUDE.md), never worked
+  around with raw pointers here. Blocks the SVD lacks get added there too, as `POWER` was.
+- One topic per change; commit only when the user asks. Messages like efm32xg-hal's: short, imperative,
+  often prefixed with the driver (`GPIO: Add Flex pin`).
+- Keep this file current (State, Open questions).
+
+## Boot and memory (board traps)
+
+- **Boot header (decided with the user, 3 Dec 2026: Rust/linker only, no post-build script; kept after learning this board's OTP makes a 0 ECRP harmless, since an OTP lock-up is irreversible).** The boot ROM
+  checks the vector checksum (word 7, 0x1C) and reads word 8 (0x20) as ECRP. cortex-m-rt has 0 in both, inside
+  its `__EXCEPTIONS` Rust static, which no linker script can patch. A 0 ECRP is only valid with an OTP bit set:
+  it may lock SWD. Solution:
+  - `lpc54616-boot.x` builds a 512-byte header at 0x0 from linker expressions: SP, `Reset|1`, NMI, HardFault,
+    MemManage, BusFault, UsageFault (`|1`: `llvm-nm` shows `Reset` without the Thumb bit, the table has it),
+    `0 - sum` as checksum, ECRP `0xFFFFFFFF`, zeros to 0x200 (0x24 = 0 = legacy image).
+  - cortex-m-rt's real vector table goes at `ORIGIN(FLASH)` = 0x200 (512-aligned for VTOR: 73 entries); the HAL
+    turns on cortex-m-rt's **`set-vtor`** and **`set-sp`**, so `Reset` points VTOR there first.
+  - Guard: with `rt`, the HAL has a `#[used]` static pointing at `__lpc54616_boot_header`, so a `memory.x` without
+    `INCLUDE lpc54616-boot.x` fails to link (`undefined symbol: __lpc54616_boot_header`; tested).
+  - Checked on `blinky_pac`: header words 0..6 equal the real table's, words 0..7 sum to 0, ECRP 0xFFFFFFFF, rest 0;
+    `Reset` sets MSP = 0x20010000 and VTOR = 0x200.
+  - For reference: probe-rs's `lpc5460x_512` flash algorithm computes the checksum itself when it programs page 0
+    (disassembled: `ProgramPage` sums words 0..6 and stores the negation at 0x1C), as the UM says "tool vendors" do.
+    Neither the algorithm nor probe-rs's host code touches ECRP (no CRP handling anywhere in probe-rs 0.32): 0x20 gets
+    whatever the ELF has. A firmware's `memory.x` must keep the same layout.
+  - What a 0 ECRP does (UM10912 table 1022 note, table 1048): with OTP `CRP_ALLOW_ZERO` (bank 3 word 0 bit 9)
+    clear, 0 = least restrictive; with it set, 0 = most restrictive (SWD, ISP, IAP, erase all blocked). **This
+    board's OTP ECRP word reads `0x8000_0001`: bit 9 clear**, so cortex-m-rt's 0 would be harmless here; the header
+    protects chips where that bit is set, and makes images bootable with tools that don't write the checksum.
+- **RAM banks:** SRAM0 64 KB at `0x20000000`, then SRAM1/2/3 (32 KB each, contiguous up to `0x20028000`). Clocks in
+  AHBCLKCTRL0 bits 3..5. **Board after reset (blinky, 3 Dec 2026): AHBCLKCTRL0 = `0xE18B`** (`0x18B` + blinky's
+  IOCON/GPIO0/GPIO1): SRAM1 is clocked out of reset, SRAM2/3 are not. UM10912 table 139 says bit 3 resets to 0, but
+  its register reset value 0x18B and the board agree: **SRAM0 + SRAM1 = 96 KB usable with no setup**; only SRAM2/3
+  need enabling. Zephyr does that in `soc_reset_hook()` (its `__pre_init`; upstream commit `963f948286a`) as a
+  naked asm store to AHBCLKCTRLSET0 before tail-calling the SDK's `SystemInit()` (which sets the same bits, at
+  `system_LPC54616.c:279`); the stock firmware writes `0x38` there first thing too. **Trap:** if the stack is in
+  SRAM2/3, `__pre_init` itself must not touch the stack (cortex-m-rt calls it after `set-sp`), so it has to be a
+  `#[unsafe(naked)]` function, as in Zephyr. Only one `__pre_init` can exist.
+- **Decided (user, 3 Dec 2026):** `memory.x` uses 96 KB (SRAM0+1) by default; feature **`sram-all`** (implies `rt`)
+  adds `src/sram.rs`, a naked `__pre_init` (`movw/movt r0, 0x4000_0220; movs r1, #0x38; str; bx lr`) so a `memory.x`
+  can use 160 KB. `lpc54616-boot.x` asserts `RAM end <= 0x20018000 || __pre_init != DefaultPreInit`, so a 160 KB
+  `memory.x` without any `__pre_init` fails to link (tested both ways). A firmware's own `__pre_init` also satisfies
+  the check: it must then clock the banks itself.
+  **Board test (3 Dec 2026):** default 96 KB (initial SP `0x2001_8000`) and a temporary 160 KB `memory.x` with
+  `sram-all` (SP `0x2002_8000`) both run through a plain reset; with 160 KB, AHBCLKCTRL0 = `0xE1BB` (SRAM2/3 on) and
+  the top of SRAM3 holds live stack frames.
+- **SRAMX** (32 KB, `0x04000000`, I&D bus, zero wait states) for hot code later; **USB RAM** (8 KB, `0x40100000`)
+  for endpoint buffers. Neither in `memory.x` yet.
+- **SWD pins:** PIO0_11 = SWCLK, PIO0_12 = SWDIO. A GPIO driver must not let them be repurposed by accident
+  (efm32xg-hal had a `use_debug_pins` feature for the same thing).
+- **Boot pins:** PIO0_4/5/6 select the boot source at reset.
+
+## The board (Waveshare USB-CAN-FD-B)
+
+From the Zephyr repo (`boards/waveshare/usb_can_fd_b/`, traced by continuity):
+
+| Function | Pins / facts |
+|---|---|
+| Crystal | 12 MHz on XTALIN/XTALOUT (SYSOSC, FREQRANGE 1–20 MHz) |
+| LEDs | a matrix, not fully understood. Known-good: **PIO1_12 high** with PIO1_22, PIO1_24, PIO0_8, PIO0_7, PIO1_5, PIO1_6, PIO1_23, PIO1_26, PIO1_29 all driven low = PWR red (`blinky_pac` does this) |
+| Debug UART | FLEXCOMM0 USART: RXD PIO0_29, TXD PIO0_30 (bare legs), FC0 clock FRO 12 MHz, 115200 |
+| CAN "CAN1" | M_CAN0: TD PIO1_2, RD PIO1_3 (TJA1042, STB tied low) |
+| CAN "CAN2" | M_CAN1: TD PIO0_1, RD PIO0_0 |
+| USB | USB1 high-speed device on the USB-B socket (dedicated pins) |
+| SWD | J1 header, J-Link |
+
+## Clocks: what `init` must do for the board (port of Zephyr `board.c`)
+
+Zephyr `board.c` (in the repo above) uses the NXP SDK; the same sequence with registers:
+
+1. FRO on (PDRUNCFG), main clock = FRO 12 MHz while changing things.
+2. SYSOSC on (PDRUNCFG1 `PD_SYS_OSC`), SYSOSCCTRL FREQRANGE = 0.
+3. **Core voltage for the target frequency**: the SDK's `POWER_SetVoltageForFreq()`
+   (`~/Workspace/Projects/zephyrproject/modules/hal/nxp/mcux/mcux-sdk-ng/devices/LPC/LPC54000/LPC54628/drivers/fsl_power.c`)
+   writes an **undocumented POWER block at `0x40020000`**, now in the PAC as `pac::POWER` (from the SDK's
+   `fsl_power.c`; see the PAC's CLAUDE.md): `POWER.vdctrl(n)` (VD1..VD6, `VoltageLevel` enum), `mreg_vdok`
+   (`vd_ok_load(2)` = VD3/PLL ready, `vd_ok_load(4)` = VD5/USB PHY ready), `pwrswack`, `lpctrl`.
+   ≤ 100 MHz: VD1..6 = 1.20/1.25/1.20/1.20/1.20/1.20 V; ≤ 180 MHz: **1.30/1.25/1.20/1.30/1.20/1.20 V**.
+   **Board read under Zephyr at 180 MHz:** VDCTRL = `0xD 0xC 0xB 0xD 0xB 0xB`, MREG_VDOK = `0xFFF`: matches.
+   After reset (FRO 12 MHz): `0xB 0xC 0xB 0xB 0xB 0xB` (the ≤ 100 MHz table), MREG_VDOK = `0xCCF`.
+   Raise the voltage before raising the clock; lower it after lowering.
+4. **Flash wait states** (SYSCON FLASHCFG FLASHTIM) for the target frequency, before raising the clock.
+   Board at 180 MHz: FLASHCFG = `0x0000801A` (FLASHTIM = 8, i.e. 9 cycles). SDK: `CLOCK_SetFLASHAccessCyclesForFreq`.
+5. System PLL from the 12 MHz crystal to 180 MHz (SDK computes M/N/P; erratum PLL.1: avoid P = 4, see ES_LPC546XX),
+   wait for lock. Power the PLL (PDRUNCFG `PD_SYS_PLL`, and VD3 per `POWER_SetPLL`).
+6. AHBCLKDIV = 1, main clock = PLL.
+7. CAN0/1 clock dividers = 3 (**60 MHz**: the protocol's timing words assume it; M_CAN limit 80 MHz).
+8. USB1: power the HS PHY (PDRUNCFG1 `PD_USB1_PHY`), USBHSH PORTMODE.DEV_ENABLE (USBHSH clock on just for that),
+   USB PLL from the crystal, USB1 device clock; zero the USB RAM. Copy Zephyr's sequence exactly: it enumerated
+   at 480M first time.
+9. Watchdog oscillator 1 MHz (FREQSEL 14, DIVSEL 0) if WWDT is used.
+
+The SDK clock code (`fsl_clock.c`, same mcux-sdk-ng tree, LPC54628 drivers) is the reference for PLL math.
+
+## Driver plan (proposed order, from the planning notes)
+
+| # | Driver | References | Notes |
+|---|---|---|---|
+| 1 | Boot path | `examples/blinky_pac.rs` | flash it (with the user's OK) to prove the boot header, VTOR relocation and RTT |
+| 2 | **clocks** (`init(Config)`) | Zephyr `board.c`, SDK `fsl_clock.c`/`fsl_power.c` | voltage via `pac::POWER` |
+| 3 | **gpio** (+ `iocon` pin config) | embassy-nxp `src/gpio/lpc55.rs` | Output/Input/Flex/AnyPin, pin function mux for other drivers |
+| 4 | **time driver** (CTIMER done, untested; RIT after clocks) | embassy-nxp `src/time_driver/*.rs`, efm32xg-hal `src/timer_le/efemb.rs` | see "Time driver" |
+| 5 | **pint** (`ExtiInput`-style async wait) | embassy-nxp `src/pint.rs` | 8 slots, INPUTMUX.PINTSEL; IST write only in edge mode |
+| 6 | **usart** (Flexcomm) blocking + async | embassy-nxp `src/usart/lpc55.rs` | FC0 is the console |
+| 7 | **dma** | embassy-nxp `src/dma/lpc55.rs` | same IP; descriptor table 512-byte aligned; channel n<16 = Flexcomm n/2 |
+| 8 | **can** (M_CAN) | `mcan` 0.7 crate + `mcan_core::Dependencies`, Bosch manual, PAC `can` | MRBA = message RAM base; async wrapper with embassy-sync |
+| 9 | **usb** (USB1 HS, `embassy-usb-driver`) | `lpc55-hal` `drivers/usbd`, `lpc-usbd`, NXP SDK `usb_device_lpcip3511.c` | biggest piece; errata USB.1/2/6/15 (planning notes) |
+| 10 | wwdt, eeprom (read-only serial at `0x40108100`), sct pwm, spi/i2c | embassy-nxp lpc55 | as needed |
+
+Local references:
+- **embassy repo:** `~/Workspace/Repos/embassy` (rev `1aabf6140`, 7 Nov 2026): `embassy-nxp/src/*/lpc55.rs` drive
+  the same IPs (Flexcomm, DMA, PINT, SCT, GPIO). PAC names differ: ours are field arrays, e.g.
+  `DMA0.enableset().write(|w| w.set_ena(ch, true))`. Don't copy its SPI CPHA mapping (inverted, see PAC CLAUDE.md).
+- `embassy-hal-internal` 0.5 (`peripherals!`, `interrupt_mod!`, `Peri`), `embassy-time-driver` 0.2.2,
+  `embassy-sync` 0.8, `embassy-usb-driver` 0.2.2, `embassy-executor` 0.10: all in `~/.cargo/registry`.
+- **The user's efm32xg-hal** (`~/Workspace/Projects/efm32xg-hal`): style reference (docs, `document-features`,
+  testsuite with `embedded-test`, `.vscode` settings). Its interrupt ownership and typestate GPIO were **not**
+  carried over (see decisions).
+- NXP SDK headers/drivers: `~/Workspace/Projects/zephyrproject/modules/hal/nxp/mcux/mcux-sdk-ng/devices/LPC/LPC54000/`
+  (LPC54616 has only headers; drivers under `LPC54628/drivers/` and `../../drivers/`).
+- Manuals (UM10912, datasheet, errata, Bosch M_CAN): paths in the PAC's CLAUDE.md. `pdftotext -layout` + grep.
+
+## Time driver
+
+**Decided (user, 3 Dec 2026):** user-selectable by feature, one per CTIMER instance: `time-driver-ctimer0` …
+`-ctimer4` (internal `_time-driver` implies `rt`, enables `embassy-time-driver/tick-hz-1_000_000`). Two at once is a
+`compile_error!`. A RIT driver (`time-driver-rit`, tick = main clock, user picks the matching `tick-hz-*`, `init`
+checks it) comes after the clock code; MRT/UTICK/RTC maybe later.
+
+`src/time_driver.rs` (CTIMER, 1 MHz):
+- Free-running 32-bit counter, prescaler `clk / 1 MHz - 1` (asserts the clock is a multiple of 1 MHz).
+- Half-lap `period` scheme from embassy-stm32 (`calc_now`): MR0 = 0 (wrap) and MR1 = 0x8000_0000 interrupt. The
+  updates are **idempotent** (wrap only moves an odd period on, half only an even one), so the possible MR0 match as
+  the counter starts at 0 can't skew time. MR2 = alarm, enabled only when < 3/4 lap ahead (`ARM_AHEAD`), re-checked
+  at every half-lap.
+- CTIMER0..2: clock/reset via SYSCON AHBCLKCTRL1/PRESETCTRL1, clocked by the AHB clock (`clocks::ahb_clk()`).
+  CTIMER3/4: the driver enables the async APB bridge (`SYSCON.asyncapbctrl`), sets `ASYNCAPBCLKSELA = Fro12Mhz`
+  (so their tick doesn't depend on the main clock; FRO 12 MHz must stay on), then ASYNC clock/reset.
+- The chosen CTIMER leaves `Peripherals` (cfg in `chip.rs`); its IRQ handler is a `#[no_mangle] extern "C" fn
+  CTIMERn` in the driver (binding it again is a duplicate-symbol link error).
+- `src/clocks.rs`: `ahb_clk()` (an atomic, 12 MHz until the clock code sets it) and `FRO_12M_HZ`.
+- Examples: `embassy_blinky` (any `time-driver-*`; logs a 500 ms timer measured by the driver and by the DWT cycle
+  counter), `time_driver_wrap` (`time-driver-ctimer4`; jumps CTIMER4's counter to 50 ms before the half-lap, the
+  wrap, and the next half-lap, checks timers fire on time and `now()` stays monotonic).
+- **Trap found (3 Dec 2026):** reading ASYNC_SYSCON (`0x4004_0000`) while `SYSCON.asyncapbctrl.enable` = 0 (reset)
+  stalls the bus: the probe got WAIT/FAULT and couldn't connect until the stall cleared. Enable the bridge first.
+
+## Open questions
+
+- `PeripheralType` singletons: one `FLEXCOMMn` per Flexcomm (current) vs embassy-nxp LPC55's per-function
+  `USARTn`/`SPIn`…; `USB1` = PAC `USBHSD` (UM/IRQ name). Revisit with the first Flexcomm driver.
+- Firmware crate location: own repo next to this one (assumed), depending on this HAL by path.
+
+## State (3 Dec 2026)
+
+- Scaffold: compiles clean for all feature combos above.
+- **Boot header verified on the board (3 Dec 2026)** with `cargo run --release --example blinky_pac`: probe-rs
+  flashes and runs it, defmt over RTT works. Flash reads back the linker's header (checksum `0xDFFEBCFA`, ECRP
+  `0xFFFFFFFF`); after a plain `probe-rs reset` (boot ROM path, no debugger setting PC) VTOR = `0x200` and PIO1_12
+  keeps toggling. The board no longer runs the Zephyr firmware (reflash it from the Zephyr repo when needed).
+- Features: `rt` (default), `memory-x`, `sram-all`, `embassy`, `defmt`, `log`, `time-driver-ctimer0..4` (+ internal `_time-driver`).
+- Time driver: written, builds clean; **not yet run on the board**.
+- The board currently runs the 160 KB `sram-all` blinky test build (harmless; the next `cargo run` replaces it).
+
+## Next steps (for the next session)
+
+1. **Test the time driver on the board** (ask the user before flashing; they approve flashes one batch at a time):
+   - `cargo run --release --example embassy_blinky --features embassy,time-driver-ctimer0` (AHB-clocked path):
+     the two logged durations (driver vs DWT cycle counter) must agree, ~500 000 us.
+   - the same with `time-driver-ctimer4` (async bridge + FRO 12 MHz path).
+   - `cargo run --release --example time_driver_wrap --features embassy,time-driver-ctimer4`: must end with
+     "all passed".
+   - Then mark the time driver tested here, and in `rust-embassy.md`.
+2. **Clocks** (`init(Config)`): see "Clocks" above. Sets `clocks` frequencies (so the CTIMER prescaler follows);
+   then the RIT time driver.
+3. **GPIO** (Output/Input/Flex/AnyPin + IOCON), replacing the examples' raw PAC LED code (`examples/common/mod.rs`).
+4. Remaining open questions below; the rest of the driver plan.
+
+Conventions that came up while scaffolding:
+- In `const` contexts use `core::assert!`: the crate-wide `assert!` from `fmt.rs` is defmt's, which isn't const.
+- The user approves each flash batch; don't record standing flash approval.
+- Peripheral reads on the board: never touch a block whose bus bridge or clock is off (ASYNC_SYSCON trap above;
+  clock-gated blocks read as faults or 0).

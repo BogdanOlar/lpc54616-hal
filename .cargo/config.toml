@@ -1,0 +1,15 @@
+[build]
+target = "thumbv7em-none-eabihf"
+
+[target.thumbv7em-none-eabihf]
+# The ELF is bootable as linked: the boot header (vector checksum, ECRP = 0xFFFFFFFF) comes from lpc54616-boot.x.
+runner = [
+  "probe-rs", "run",
+  "--chip", "LPC54616J512BD100",
+  "--protocol", "swd",
+  # {t}: examples with a time driver define defmt::timestamp! (the others print "<time>" and one warning).
+  "--log-format", "{t} {L} {s}\n└─ {m} @ {F}:{l}",
+]
+
+[env]
+DEFMT_LOG = "debug"
