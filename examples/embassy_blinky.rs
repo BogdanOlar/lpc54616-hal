@@ -18,8 +18,8 @@ defmt::timestamp!("{=u64:us}", Instant::now().as_micros());
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
-    let _p = lpc54616_hal::init(Default::default());
-    common::led_init();
+    let p = lpc54616_hal::init(Default::default());
+    let mut led = pwr_led!(p);
 
     let mut cp = cortex_m::Peripherals::take().unwrap();
     cp.DCB.enable_trace();
@@ -33,7 +33,7 @@ async fn main(_spawner: Spawner) {
         Timer::after_millis(500).await;
         let dt = t0.elapsed().as_micros();
         let dc = DWT::cycle_count().wrapping_sub(c0) as u64 / cpu_mhz;
-        common::led_toggle();
+        led.toggle();
         info!(
             "500 ms timer: {} us by the time driver, {} us by the CPU cycle counter",
             dt, dc

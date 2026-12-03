@@ -2,31 +2,51 @@
 
 #![allow(dead_code)]
 
-use lpc54616_hal::pac::{self, iocon::vals::Digimode};
+use lpc54616_hal::gpio::{Level, Output};
 
-/// PIO1_12, flat index n = port * 32 + pin (as `iocon.pin(n)` / `gpio.b(n)`).
-pub const LED: usize = 32 + 12;
+/// The PWR LED (red). The board's LEDs are a matrix with other GPIOs (Zephyr repo, `usb_can_fd_b.dts`): PIO1_12 high
+/// with the other LED lines driven low (as the stock firmware does) lights PWR, so those are driven low and kept so.
+pub struct PwrLed {
+    led: Output<'static>,
+    _aux: [Output<'static>; 9],
+}
 
-/// The other LED-matrix lines: PIO1_22, PIO1_24, PIO0_8, PIO0_7, PIO1_5, PIO1_6, PIO1_23, PIO1_26, PIO1_29.
-const AUX: [usize; 9] = [32 + 22, 32 + 24, 8, 7, 32 + 5, 32 + 6, 32 + 23, 32 + 26, 32 + 29];
-
-/// Make the PWR LED (PIO1_12) an output, off. The board's LEDs are a matrix with other GPIOs (Zephyr repo,
-/// `usb_can_fd_b.dts`): PIO1_12 high with the other LED lines driven low (as the stock firmware does) shows PWR red,
-/// so those are driven low first. Raw PAC writes until there is a GPIO driver.
-pub fn led_init() {
-    pac::SYSCON.ahbclkctrlset0().write(|w| {
-        w.set_iocon(true);
-        w.set_gpio0(true);
-        w.set_gpio1(true);
-    });
-    for n in AUX.into_iter().chain([LED]) {
-        pac::IOCON.pin(n).modify(|w| w.set_digimode(Digimode::Digital));
-        pac::GPIO.clr(n / 32).write_value(1 << (n % 32));
-        pac::GPIO.dirset(n / 32).write_value(1 << (n % 32));
+impl PwrLed {
+    /// Toggle the LED.
+    pub fn toggle(&mut self) {
+        self.led.toggle();
     }
 }
 
-/// Toggle the PWR LED.
-pub fn led_toggle() {
-    pac::GPIO.not(LED / 32).write_value(1 << (LED % 32));
+/// `pwr_led!(p)`: a [`PwrLed`] (off) from PIO1_12 and the other LED-matrix lines PIO1_22, PIO1_24, PIO0_8, PIO0_7,
+/// PIO1_5, PIO1_6, PIO1_23, PIO1_26, PIO1_29, taken from the `Peripherals` `p`.
+#[macro_export]
+macro_rules! pwr_led {
+    ($p:ident) => {
+        $crate::common::new_pwr_led(
+            $p.PIO1_12.into(),
+            [
+                $p.PIO1_22.into(),
+                $p.PIO1_24.into(),
+                $p.PIO0_8.into(),
+                $p.PIO0_7.into(),
+                $p.PIO1_5.into(),
+                $p.PIO1_6.into(),
+                $p.PIO1_23.into(),
+                $p.PIO1_26.into(),
+                $p.PIO1_29.into(),
+            ],
+        )
+    };
+}
+
+pub fn new_pwr_led(
+    led: lpc54616_hal::Peri<'static, lpc54616_hal::gpio::AnyPin>,
+    aux: [lpc54616_hal::Peri<'static, lpc54616_hal::gpio::AnyPin>; 9],
+) -> PwrLed {
+    let _aux = aux.map(|pin| Output::new(pin, Level::Low));
+    PwrLed {
+        led: Output::new(led, Level::Low),
+        _aux,
+    }
 }

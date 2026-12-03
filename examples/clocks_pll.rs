@@ -28,8 +28,8 @@ const _: () = assert!(CLOCKS.validate().is_ok());
 async fn main(_spawner: Spawner) {
     let mut config = lpc54616_hal::Config::default();
     config.clocks = CLOCKS;
-    let _p = lpc54616_hal::init(config);
-    common::led_init();
+    let p = lpc54616_hal::init(config);
+    let mut led = pwr_led!(p);
     let f = clocks::frequencies();
     info!(
         "clocks_pll: up, main {} Hz, AHB {} Hz, PLL {} Hz, clk_in {} Hz",
@@ -46,7 +46,7 @@ async fn main(_spawner: Spawner) {
         Timer::after_millis(500).await;
         let dt = t0.elapsed().as_micros();
         let dc = DWT::cycle_count().wrapping_sub(c0) as u64;
-        common::led_toggle();
+        led.toggle();
         // kHz with one decimal: cycles * 10_000 / us = tenths of a kHz.
         let tenth_khz = dc * 10_000 / dt;
         info!(
