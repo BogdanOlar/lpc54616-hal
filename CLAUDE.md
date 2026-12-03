@@ -190,7 +190,7 @@ and WWDT drivers.
 | 3 | **gpio** (+ `iocon` pin config) | embassy-nxp `src/gpio/lpc55.rs` | done, tested on the board (see "GPIO"); pin function mux for other drivers still to add |
 | 4 | **time driver** (CTIMER done, tested on the board; RIT after clocks) | embassy-nxp `src/time_driver/*.rs`, efm32xg-hal `src/timer_le/efemb.rs` | see "Time driver" |
 | 5 | **pint** (`ExtiInput`-style async wait) | embassy-nxp `src/pint.rs` | 8 slots, INPUTMUX.PINTSEL; IST write only in edge mode |
-| 6 | **usart** (Flexcomm) blocking + async | embassy-nxp `src/usart/lpc55.rs` | FC0 is the console |
+| 6 | **usart** (Flexcomm) blocking + async | embassy-nxp `src/usart/lpc55.rs` | **Deferred (user, 3 Dec 2026):** the adapter firmware doesn't need it (logs go over defmt RTT), and testing it means soldering to the only board's PIO0_29/30. The Flexcomm instance trait comes with whichever Flexcomm driver is first. |
 | 7 | **dma** | embassy-nxp `src/dma/lpc55.rs` | same IP; descriptor table 512-byte aligned; channel n<16 = Flexcomm n/2 |
 | 8 | **can** (M_CAN) | `mcan` 0.7 crate + `mcan_core::Dependencies`, Bosch manual, PAC `can` | MRBA = message RAM base; async wrapper with embassy-sync |
 | 9 | **usb** (USB1 HS, `embassy-usb-driver`) | `lpc55-hal` `drivers/usbd`, `lpc-usbd`, NXP SDK `usb_device_lpcip3511.c` | biggest piece; errata USB.1/2/6/15 (planning notes) |
@@ -294,8 +294,8 @@ checks it) comes after the clock code; MRT/UTICK/RTC maybe later.
 
 ## Next steps (for the next session)
 
-1. USART (FC0 console) blocking driver: first user of `set_as_af`; pin tables from the data sheet; a sealed
-   Flexcomm instance trait (clock select, clock gate, reset, PSELID) shared by the function drivers.
+1. Drivers the adapter firmware needs, testable on the unmodified board: **CAN** (M_CAN, first user of
+   `set_as_af`) and **USB1 HS**. USART is deferred (see the driver plan).
 2. The RIT time driver (`time-driver-rit`, tick = system clock; see "Time driver"); the rest of the driver plan.
 
 Conventions that came up while scaffolding:
