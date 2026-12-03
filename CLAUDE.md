@@ -225,7 +225,8 @@ Written 3 Dec 2026 (`src/gpio.rs`), embassy-rp/stm32-style on embassy-nxp LPC55'
 - **Packages:** pins by chip feature (data sheet table 4): 100-pin = ports 0..1 (64); TFBGA180 adds ports 2..3 and
   PIO4_0..16 (`pins_180`, 145); LQFP208 adds PIO4_17..31, PIO5_0..10 (`pins_208`, 171). `gpio::init` clocks
   GPIO2/3 (AHBCLKCTRL0) and GPIO4/5 (AHBCLKCTRL2) when present; `AnyPin::steal` panics on a missing pin (`exists`).
-- Pin types (UM10912 10.5; data sheet table 4 notes [3] = I, [4] = A) by flat index: I = PIO0_13/14, PIO3_23/24
+- Pin kinds, `PinKind::{Digital, Analog, I2c}` = UM10912 10.5's types D/A/I (data sheet table 4 notes [3] = I,
+  [4] = A), by flat index: I = PIO0_13/14, PIO3_23/24
   (no pulls, true open-drain, bit 11 is I2CFILTEROFF so OD is never written); A = PIO0_10..12, 15, 16, 23, 31,
   PIO1_0, PIO2_0/1, PIO3_21/22 (no slew). `set_pull`/`set_slew_rate`
   do nothing where the field doesn't exist.

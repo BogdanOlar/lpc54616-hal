@@ -14,14 +14,14 @@
 //! on the package (the chip feature, data sheet table 4): ports 0 and 1 on the 100-pin packages (64 pins), plus ports
 //! 2 and 3 and PIO4_0..16 on the TFBGA180 (145), plus PIO4_17..31 and PIO5_0..10 on the LQFP208 (171).
 //!
-//! # Pin types (UM10912 10.5)
+//! # Pin kinds (UM10912 10.5 calls them types D, A and I)
 //!
-//! - **D** (most pins): everything below applies.
-//! - **A** (PIO0_10..12, PIO0_15, PIO0_16, PIO0_23, PIO0_31, PIO1_0, and on the larger packages PIO2_0, PIO2_1,
-//!   PIO3_21, PIO3_22; they have an ADC input): no slew rate control,
-//!   [`Flex::set_slew_rate`] does nothing.
-//! - **I** (PIO0_13, PIO0_14, and on the larger packages PIO3_23, PIO3_24; I2C pads): true open-drain, so they never drive high, even as an [`Output`]; no pull
-//!   resistors, [`Flex::set_pull`] does nothing; no slew rate control.
+//! - **Digital** (type D, most pins): everything below applies.
+//! - **Analog** (type A: PIO0_10..12, PIO0_15, PIO0_16, PIO0_23, PIO0_31, PIO1_0, and on the larger packages PIO2_0,
+//!   PIO2_1, PIO3_21, PIO3_22; they have an ADC input): no slew rate control, [`Flex::set_slew_rate`] does nothing.
+//! - **I2C** (type I: PIO0_13, PIO0_14, and on the larger packages PIO3_23, PIO3_24; I2C pads): true open-drain, so
+//!   they never drive high, even as an [`Output`]; no pull resistors, [`Flex::set_pull`] does nothing; no slew rate
+//!   control.
 //!
 //! # Debug pins
 //!
@@ -96,7 +96,7 @@ impl core::ops::Not for Level {
     }
 }
 
-/// On-chip pull resistor (IOCON MODE). Type I pins have none.
+/// On-chip pull resistor (IOCON MODE). I2C pins have none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Pull {
@@ -110,7 +110,7 @@ pub enum Pull {
     Repeater,
 }
 
-/// Output slew rate (IOCON SLEW). Type D pins only.
+/// Output slew rate (IOCON SLEW). Digital pins only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum SlewRate {
@@ -120,24 +120,27 @@ pub enum SlewRate {
     Fast,
 }
 
-/// IOCON pin type (UM10912 10.5), see the module docs.
+/// IOCON pin kind (UM10912 10.5 "pin type"), see the module docs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PinType {
-    D,
-    A,
-    I,
+pub(crate) enum PinKind {
+    /// Type D: digital pin with every IOCON field.
+    Digital,
+    /// Type A: digital pin with an analog (ADC) input; no slew rate control.
+    Analog,
+    /// Type I: I2C pad, true open-drain; no pulls, no slew rate control, bits 10/11 are I2CDRIVE/I2CFILTEROFF.
+    I2c,
 }
 
-impl PinType {
-    /// The type of pin n (data sheet table 4 notes [3] and [4]; UM10912 tables 252, 253, 255). Pins the package
+impl PinKind {
+    /// The kind of pin n (data sheet table 4 notes [3] and [4]; UM10912 tables 252, 253, 255). Pins the package
     /// lacks never get here.
-    const fn of(n: u8) -> PinType {
+    const fn of(n: u8) -> PinKind {
         match n {
             // PIO0_13, PIO0_14, PIO3_23, PIO3_24.
-            13 | 14 | 119 | 120 => PinType::I,
+            13 | 14 | 119 | 120 => PinKind::I2c,
             // PIO0_10..12, PIO0_15, PIO0_16, PIO0_23, PIO0_31, PIO1_0, PIO2_0, PIO2_1, PIO3_21, PIO3_22.
-            10..=12 | 15 | 16 | 23 | 31 | 32 | 64 | 65 | 117 | 118 => PinType::A,
-            _ => PinType::D,
+            10..=12 | 15 | 16 | 23 | 31 | 32 | 64 | 65 | 117 | 118 => PinKind::Analog,
+            _ => PinKind::Digital,
         }
     }
 }
@@ -158,7 +161,7 @@ impl<'d> Flex<'d> {
             w.set_func(Func::Alt0);
             w.set_digimode(Digimode::Digital);
             w.set_invert(false);
-            if pin.pin_type() != PinType::I {
+            if pin.pin_kind() != PinKind::I2c {
                 w.set_od(false);
             }
         });
@@ -193,18 +196,18 @@ impl<'d> Flex<'d> {
         gpio().dirset(self.pin.port()).write_value(self.pin.bit());
     }
 
-    /// IOCON OD ("simulated open-drain" on type D and A pins). Type I pins are open-drain anyway, and their bit 11
+    /// IOCON OD ("simulated open-drain" on digital and analog pins). I2C pins are open-drain anyway, and their bit 11
     /// is I2CFILTEROFF instead.
     fn set_open_drain(&mut self, od: bool) {
-        if self.pin.pin_type() != PinType::I {
+        if self.pin.pin_kind() != PinKind::I2c {
             self.pin.iocon().modify(|w| w.set_od(od));
         }
     }
 
-    /// Sets the pull resistor. Does nothing on type I pins (PIO0_13, PIO0_14, PIO3_23, PIO3_24).
+    /// Sets the pull resistor. Does nothing on I2C pins (PIO0_13, PIO0_14, PIO3_23, PIO3_24).
     #[inline]
     pub fn set_pull(&mut self, pull: Pull) {
-        if self.pin.pin_type() != PinType::I {
+        if self.pin.pin_kind() != PinKind::I2c {
             self.pin.iocon().modify(|w| {
                 w.set_mode(match pull {
                     Pull::None => Mode::Inactive,
@@ -216,10 +219,10 @@ impl<'d> Flex<'d> {
         }
     }
 
-    /// Sets the output slew rate. Type D pins only; does nothing on the others.
+    /// Sets the output slew rate. Digital pins only; does nothing on the others.
     #[inline]
     pub fn set_slew_rate(&mut self, slew: SlewRate) {
-        if self.pin.pin_type() == PinType::D {
+        if self.pin.pin_kind() == PinKind::Digital {
             self.pin.iocon().modify(|w| {
                 w.set_slew(match slew {
                     SlewRate::Standard => Slew::Standard,
@@ -309,14 +312,14 @@ impl Drop for Flex<'_> {
 /// How a peripheral function uses its pin: the IOCON settings besides FUNC, for [`SealedPin::set_as_af`].
 ///
 /// Start from [`AfConfig::DEFAULT`] and change what the signal needs, e.g. a USART RX with a pull-up:
-/// `AfConfig { pull: Pull::Up, ..AfConfig::DEFAULT }`. Fields a pin type lacks are skipped (see the module docs).
+/// `AfConfig { pull: Pull::Up, ..AfConfig::DEFAULT }`. Fields a pin kind lacks are skipped (see the module docs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct AfConfig {
-    /// Pull resistor. Types D and A.
+    /// Pull resistor. Digital and analog pins.
     pub pull: Pull,
-    /// Output slew rate. Type D only.
+    /// Output slew rate. Digital pins only.
     pub slew: SlewRate,
-    /// Simulated open-drain output. Types D and A (type I pads are open-drain anyway).
+    /// Simulated open-drain output. Digital and analog pins (I2C pads are open-drain anyway).
     pub open_drain: bool,
     /// Invert the input.
     pub invert: bool,
@@ -335,22 +338,22 @@ impl AfConfig {
     };
 }
 
-/// The whole IOCON value for function `func` with `cfg` on a pin of type `t`.
+/// The whole IOCON value for function `func` with `cfg` on a pin of kind `k`.
 ///
-/// Type I pads stay in GPIO mode (I2CSLEW = 1, 4 mA, I2C filter off): the I2C driver will set I2C mode itself.
-const fn af_value(t: PinType, func: Func, cfg: AfConfig) -> Pio {
+/// I2C pads stay in GPIO mode (I2CSLEW = 1, 4 mA, I2C filter off): the I2C driver will set I2C mode itself.
+const fn af_value(k: PinKind, func: Func, cfg: AfConfig) -> Pio {
     let mut v = Pio(0);
     v.set_func(func);
     v.set_digimode(Digimode::Digital);
     v.set_invert(cfg.invert);
     v.set_filteroff(!cfg.glitch_filter);
-    match t {
-        PinType::I => {
+    match k {
+        PinKind::I2c => {
             v.set_i2cslew(true);
-            // Bit 11 (`od`) is I2CFILTEROFF on type I.
+            // Bit 11 (`od`) is I2CFILTEROFF on I2C pads.
             v.set_od(true);
         }
-        PinType::D | PinType::A => {
+        PinKind::Digital | PinKind::Analog => {
             v.set_mode(match cfg.pull {
                 Pull::None => Mode::Inactive,
                 Pull::Up => Mode::PullUp,
@@ -358,7 +361,7 @@ const fn af_value(t: PinType, func: Func, cfg: AfConfig) -> Pio {
                 Pull::Repeater => Mode::Repeater,
             });
             v.set_od(cfg.open_drain);
-            if let (PinType::D, SlewRate::Fast) = (t, cfg.slew) {
+            if let (PinKind::Digital, SlewRate::Fast) = (k, cfg.slew) {
                 v.set_slew(Slew::Fast);
             }
         }
@@ -367,22 +370,30 @@ const fn af_value(t: PinType, func: Func, cfg: AfConfig) -> Pio {
 }
 
 // Bit layout (UM10912 tables 252, 253, 255): FUNC 3:0, MODE 5:4, I2CSLEW 6, INVERT 7, DIGIMODE 8, FILTEROFF 9,
-// SLEW/I2CDRIVE 10, OD/I2CFILTEROFF 11. Type A ignores Fast slew; type I ignores the pull.
+// SLEW/I2CDRIVE 10, OD/I2CFILTEROFF 11. Analog pins ignore Fast slew; I2C pins ignore the pull.
 const _: () = {
-    core::assert!(af_value(PinType::D, Func::Alt1, AfConfig { pull: Pull::Up, ..AfConfig::DEFAULT }).0 == 0x0000_0321);
-    core::assert!(af_value(PinType::A, Func::Alt6, AfConfig { slew: SlewRate::Fast, ..AfConfig::DEFAULT }).0 == 0x0306);
-    core::assert!(af_value(PinType::I, Func::Alt1, AfConfig { pull: Pull::Up, ..AfConfig::DEFAULT }).0 == 0x0000_0b41);
-    core::assert!(reset_value(PinType::D).0 == 0x320 && reset_value(PinType::I).0 == 0x340);
+    const PULL_UP: AfConfig = AfConfig {
+        pull: Pull::Up,
+        ..AfConfig::DEFAULT
+    };
+    const FAST: AfConfig = AfConfig {
+        slew: SlewRate::Fast,
+        ..AfConfig::DEFAULT
+    };
+    core::assert!(af_value(PinKind::Digital, Func::Alt1, PULL_UP).0 == 0x0321);
+    core::assert!(af_value(PinKind::Analog, Func::Alt6, FAST).0 == 0x0306);
+    core::assert!(af_value(PinKind::I2c, Func::Alt1, PULL_UP).0 == 0x0b41);
+    core::assert!(reset_value(PinKind::Digital).0 == 0x0320 && reset_value(PinKind::I2c).0 == 0x0340);
 };
 
-/// IOCON reset value (UM10912 table 251): GPIO function, pull-up, digital, filter off; type I pins have no pull and
+/// IOCON reset value (UM10912 table 251): GPIO function, pull-up, digital, filter off; I2C pins have no pull and
 /// I2CSLEW = 1 (GPIO mode). The SWD pins reset to FUNC 6, but once a driver had them they stay GPIO.
-const fn reset_value(t: PinType) -> Pio {
+const fn reset_value(k: PinKind) -> Pio {
     let mut v = Pio(0);
     v.set_func(Func::Alt0);
     v.set_digimode(Digimode::Digital);
     v.set_filteroff(true);
-    if matches!(t, PinType::I) {
+    if matches!(k, PinKind::I2c) {
         v.set_i2cslew(true);
     } else {
         v.set_mode(Mode::PullUp);
@@ -492,7 +503,7 @@ impl<'d> Output<'d> {
         self.pin.get_output_level()
     }
 
-    /// Sets the slew rate (type D pins only).
+    /// Sets the slew rate (digital pins only).
     #[inline]
     pub fn set_slew_rate(&mut self, slew: SlewRate) {
         self.pin.set_slew_rate(slew)
@@ -606,8 +617,8 @@ pub(crate) trait SealedPin {
     }
 
     #[inline]
-    fn pin_type(&self) -> PinType {
-        PinType::of(self.n())
+    fn pin_kind(&self) -> PinKind {
+        PinKind::of(self.n())
     }
 
     #[inline]
@@ -623,14 +634,14 @@ pub(crate) trait SealedPin {
     #[inline]
     #[allow(dead_code)] // first user: the USART driver
     fn set_as_af(&self, func: Func, cfg: AfConfig) {
-        self.iocon().write_value(af_value(self.pin_type(), func, cfg));
+        self.iocon().write_value(af_value(self.pin_kind(), func, cfg));
     }
 
     /// Puts the pin back to its reset state: GPIO input, IOCON at its reset value (see the module docs).
     #[inline]
     fn set_as_disconnected(&self) {
         gpio().dirclr(self.port()).write_value(self.bit());
-        self.iocon().write_value(reset_value(self.pin_type()));
+        self.iocon().write_value(reset_value(self.pin_kind()));
     }
 }
 
