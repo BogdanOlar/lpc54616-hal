@@ -148,12 +148,34 @@ Zephyr `board.c` (in the repo above) uses the NXP SDK; the same sequence with re
 
 The SDK clock code (`fsl_clock.c`, same mcux-sdk-ng tree, LPC54628 drivers) is the reference for PLL math.
 
+**Done (3 Dec 2026): steps 1-6** in `src/clocks.rs` (`ClockConfig` in `Config.clocks`); 7-9 are left to the CAN, USB
+and WWDT drivers.
+- `MainClock::{Fro12M, Pll { source: PllSource::{Fro12M, ClkIn(ClkIn::{Crystal, External}(hz))}, hz }}`, `ahb_div`.
+  `ClockConfig::validate()` is a `const fn` (compile-time check in `examples/clocks_pll.rs`). Not offered yet:
+  clk_in or FRO_HF (48/96 MHz) as the main clock (no oscillator ready flag; FRO_HF needs the ROM trim API).
+- Sequence: FRO 12 on + main = FRO 12; VDCTRL + FLASHTIM for the target (safe at 12 MHz either way, so it also
+  covers lowering); PLL powered down; SYSOSC (VD2_ANA + PDRUNCFG1 SYSOSC, FREQRANGE/BYPASS); PLL: SYSPLLCLKSEL, VD3
+  + wait `vd_ok_load(2)`, CTRL/NDEC/PDEC/MDEC each with a REQ latch, power up, wait LOCK; AHBCLKDIV; MAINCLKSELB.
+  The SDK's lock speed-up (MDEC = `1<<18 | 0x5dd2` for 72 us) is left out: reserved bit, and lock comes without it.
+- `src/clocks/pll.rs`: pure PLL math (no deps). Prefers P bypassed, then smallest P, then smallest N; Fref kept in
+  100 kHz..20 MHz (LOCK dependable); skips P = 4 **and P = 2** (erratum PLL.1 says "divide by 4 mode", ambiguous
+  since the post-divider is 2P). Host tests: `rustc --edition 2021 --test src/clocks/pll.rs -o /tmp/pll && /tmp/pll`.
+  **Checked against the SDK's own C** (built with gcc on the host): encodings for every M/N/P, SELP/SELI for every M
+  and the 12 -> 180 MHz setting are identical.
+- **Board test (3 Dec 2026), `clocks_pll`** (12 MHz crystal -> 180 MHz, time driver on CTIMER4 = FRO 12 MHz, so an
+  independent reference): DWT counts 179.82 MHz per time-driver second, steady (the 0.1 % is the FRO's error,
+  spec ±1 %). Registers read while running: VDCTRL `D C B D B B`, FLASHCFG `0x801A` (both = Zephyr at 180 MHz),
+  MAINCLKSELA/B `0/2`, SYSPLLCLKSEL 1, AHBCLKDIV 0, SYSPLLCTRL `0x82100`, STAT 1 (locked), NDEC `0x702`, PDEC
+  `0xE2`, MDEC `0x21FFF` (values + REQ bits), MREG_VDOK `0xCFF` (VD3 up), PDRUNCFG0/1 `0x12B80540`/`0x20000087`,
+  SYSOSCCTRL `0xA0` (bits 7/5 not in UM10912; preserved by `modify`).
+- The default config (FRO 12 MHz) after the change is **not yet re-run** on the board (`embassy_blinky` on CTIMER0).
+
 ## Driver plan (proposed order, from the planning notes)
 
 | # | Driver | References | Notes |
 |---|---|---|---|
 | 1 | Boot path | `examples/blinky_pac.rs` | flash it (with the user's OK) to prove the boot header, VTOR relocation and RTT |
-| 2 | **clocks** (`init(Config)`) | Zephyr `board.c`, SDK `fsl_clock.c`/`fsl_power.c` | voltage via `pac::POWER` |
+| 2 | **clocks** (`init(Config)`) | Zephyr `board.c`, SDK `fsl_clock.c`/`fsl_power.c` | done, 180 MHz tested on the board (see "Clocks") |
 | 3 | **gpio** (+ `iocon` pin config) | embassy-nxp `src/gpio/lpc55.rs` | Output/Input/Flex/AnyPin, pin function mux for other drivers |
 | 4 | **time driver** (CTIMER done, tested on the board; RIT after clocks) | embassy-nxp `src/time_driver/*.rs`, efm32xg-hal `src/timer_le/efemb.rs` | see "Time driver" |
 | 5 | **pint** (`ExtiInput`-style async wait) | embassy-nxp `src/pint.rs` | 8 slots, INPUTMUX.PINTSEL; IST write only in edge mode |
@@ -194,7 +216,7 @@ checks it) comes after the clock code; MRT/UTICK/RTC maybe later.
   (so their tick doesn't depend on the main clock; FRO 12 MHz must stay on), then ASYNC clock/reset.
 - The chosen CTIMER leaves `Peripherals` (cfg in `chip.rs`); its IRQ handler is a `#[no_mangle] extern "C" fn
   CTIMERn` in the driver (binding it again is a duplicate-symbol link error).
-- `src/clocks.rs`: `ahb_clk()` (an atomic, 12 MHz until the clock code sets it) and `FRO_12M_HZ`.
+- `src/clocks.rs`: `ahb_clk()` (set by `init` from the clock config) and `FRO_12M_HZ`.
 - Examples: `embassy_blinky` (any `time-driver-*`; logs a 500 ms timer measured by the driver and by the DWT cycle
   counter), `time_driver_wrap` (`time-driver-ctimer4`; jumps CTIMER4's counter to 50 ms before the half-lap, the
   wrap, and the next half-lap, checks timers fire on time and `now()` stays monotonic).
@@ -220,12 +242,13 @@ checks it) comes after the clock code; MRT/UTICK/RTC maybe later.
   - `embassy_blinky` on CTIMER4 (async bridge, FRO 12 MHz): 500 036 us by both.
   - `time_driver_wrap` on CTIMER4: timers across 2^31, 2^32 and 3*2^31 fire 43 us late, `now()` stays monotonic
     (~4286 reads / 10 ms), spin-only wrap to `0x2_0000_1f46` OK; ends "all passed".
-- The board currently runs `time_driver_wrap` (harmless; the next `cargo run` replaces it).
+- **Clocks done**, 180 MHz from the crystal tested on the board (see "Clocks").
+- The board currently runs `clocks_pll` (harmless; the next `cargo run` replaces it).
 
 ## Next steps (for the next session)
 
-1. **Clocks** (`init(Config)`): see "Clocks" above. Sets `clocks` frequencies (so the CTIMER prescaler follows);
-   then the RIT time driver.
+1. Re-run `embassy_blinky --features embassy,time-driver-ctimer0` (default 12 MHz config through the new
+   `clocks::init`): expect ~500 000 us both ways, as before. Then the RIT time driver.
 2. **GPIO** (Output/Input/Flex/AnyPin + IOCON), replacing the examples' raw PAC LED code (`examples/common/mod.rs`).
 3. Remaining open questions below; the rest of the driver plan.
 

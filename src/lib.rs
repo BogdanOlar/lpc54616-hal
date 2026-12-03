@@ -118,8 +118,7 @@ pub fn init(config: Config) -> Peripherals {
     // First, so that a second call panics before touching any hardware.
     let peripherals = Peripherals::take();
 
-    // TODO: clocks (config.clocks).
-    let _ = config;
+    clocks::init(&config.clocks);
 
     #[cfg(feature = "_time-driver")]
     time_driver::init();

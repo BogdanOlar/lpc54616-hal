@@ -115,3 +115,7 @@ required-features = ["embassy", "_time-driver"]
 [[example]]
 name = "time_driver_wrap"
 required-features = ["embassy", "time-driver-ctimer4"]
+
+[[example]]
+name = "clocks_pll"
+required-features = ["embassy", "time-driver-ctimer4"]
