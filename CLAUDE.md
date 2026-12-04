@@ -46,8 +46,11 @@ Not decided yet: see "Open questions".
 | `examples/blinky_pac.rs` | boot-path check: PWR LED blink with raw PAC writes + defmt-rtt (its own LED code, no drivers). **Runs on the board** (3 Dec 2026). |
 | `examples/common/mod.rs` | `pwr_led!(p)`: the PWR LED via `gpio::Output` (keeps the 9 other matrix lines low) |
 | `examples/gpio_test.rs` | GPIO self-test on the bare legs PIO0_29/30 (pulls, push-pull, open-drain, Flex, reset on drop); ends "all passed" |
+| `src/can/driver.rs`, `src/can/frame.rs` | CAN driver: `Can<'d, T, M, C = DefaultCapacities>` (`new_blocking`, `new` + `InterruptHandler` with `embassy`), `split()` -> `Parts { tx, rx, tx_events, properties }`, `Config`/`BitTiming`/`DataPhase`/`Tdc`/`OperatingMode`, `Errors`/`BusState`; `Frame`/`Envelope`/`TxEvent` (see "CAN") |
+| `src/lib.rs` `Mode` | `Blocking`/`Async` markers (embassy-nxp's), sealed `Mode` trait |
 | `src/can.rs` | CAN: `Dependencies<'d, T>` (implements `mcan_core::Dependencies`; `mcan` is re-exported as `can::mcan`), sealed `Instance` (= `mcan_core::CanId` on `peripherals::CAN0/1`), `TxPin`/`RxPin`, `impl_can!`/`impl_can_pin!` (invoked in `chip.rs`) |
 | `examples/can_loopback.rs` | both instances in internal loopback (TEST.LBCK + CCCR.MON: nothing on the bus), classic + FD + BRS frames; ends "all passed" |
+| `examples/can_async.rs` | the driver: blocking internal loopback, async 48-frame bursts both ways with TX events, ACK errors to error passive against a bus-monitoring node, drop + rebuild; needs `defmt,embassy,time-driver-ctimer4`; ends "all passed" (board, 4 Dec 2026) |
 | `examples/can_crosswire.rs` | CAN0 <-> CAN1 over the board's two ports wired together, both directions, TX events, no bus errors; ends "all passed" |
 
 Planned (efm32xg-hal style): `testsuite/` workspace member with `embedded-test` on-device tests
@@ -278,6 +281,30 @@ Written 4 Dec 2026 (`src/can.rs`) on the **`mcan` 0.7** crate, which does all th
   - **Trap found:** the first frame after the other node leaves init mode can go unacknowledged (sender TEC 8, sent
     again): a node only joins after 11 recessive bits (bus integration). The test waits 1 ms after setup.
 
+### CAN driver (`can::Can`, 4 Dec 2026)
+
+Option A of the async-layer discussion (user, 4 Dec 2026): our own embassy-style driver shaped like embassy-stm32's
+FDCAN, `mcan` inside. Choices:
+- `Can<'d, T, M: Mode, C: Capacities = DefaultCapacities>`; `MessageRam<C = DefaultCapacities>` = `mcan`'s
+  `SharedMemory` (default: RX FIFO 0 x 32, TX queue x 16, TX events x 16, 8 + 8 filters, 64-byte elements, ~3.7 KB).
+  Only RX FIFO 0, the TX queue and the TX event FIFO are used.
+- Setup in `new_inner`: `CanConfigurable` (INIT = CCE = 1), `mcan` config + filters (`Config.standard_filters` /
+  `extended_filters`: `&'static [mcan Filter]`), `finalize_initialized()` (still INIT = CCE = 1), then what `mcan`
+  doesn't do or overwrites: CCCR NISO/MON/ASM, GFC (non-matching -> FIFO 0 or reject), TDCR + DBTP.TDC, IE/ILS/ILE,
+  TXBTIE/TXBCIE all ones; `aux.operational_mode()`. Timestamp counter = nominal bit times (TSCC INC, prescaler 1).
+- Async: one handler on line 0 (`CANn_IRQ0`): clears the enabled IR flags it read and wakes rx (RF0N), tx (TC/TCF:
+  a queue slot freed), tx-event (TEFN) and error wakers. Futures register, then poll the hardware (cancel-safe).
+- **Errors go through one place:** every PSR read (`read_psr`) records LEC/DLEC into `State.errors` (reading PSR
+  clears them, so whoever reads first records them); `service_flags` (handler, and `take_errors` with the error mask so
+  blocking mode works too) clears only the IR flags it read. `Properties::{take_errors, wait_errors, bus_state,
+  error_counters, recover}`. Bus-off recovery is manual (`recover()` clears CCCR.INIT).
+- `split(&mut self)` -> `Parts` (borrowed, two lifetimes: `CanTx<'a, 'd, …>`), so the M_CAN can't be clock-gated
+  while a part lives. Reconfigure = drop + `Can::new` again with `reborrow()`ed singletons. Drop disables the NVIC line
+  before `Dependencies` gates the clock.
+- `Frame`: own type (id, raw DLC, FDF/BRS/ESI/RTR, 64-byte buffer), `new`/`new_remote`/`new_fd` (pads to the next FD
+  length), `embedded_can::Frame` impl. `TxEvent` carries marker/id/DLC/FD/BRS; no TX timestamp (`mcan` keeps the
+  element header private).
+
 ## Time driver
 
 **Decided (user, 3 Dec 2026):** user-selectable by feature, one per CTIMER instance: `time-driver-ctimer0` …
@@ -322,7 +349,12 @@ checks it) comes after the clock code; MRT/UTICK/RTC maybe later.
     (~4286 reads / 10 ms), spin-only wrap to `0x2_0000_1f46` OK; ends "all passed".
 - **Clocks done**, 180 MHz from the crystal tested on the board (see "Clocks").
 - **GPIO done**, tested on the board (see "GPIO").
-- **CAN blocking done**, tested on the board (see "CAN"). The board now runs `can_crosswire` (idle after the test).
+- **CAN blocking done**, tested on the board (see "CAN").
+- **CAN driver (`can::Can`, blocking + async) tested on the board (4 Dec 2026):** `can_async` ends "all passed":
+  48-frame bursts both ways in ~10.9 ms each (500k/2M, 64-byte FD frames among them), TX events in order, no errors;
+  ACK errors against a bus-monitoring node, error passive (TEC 128) after 4.6 ms, `state_changed` at warning and
+  passive; drop + rebuild (CAN0 dropped mid-retransmission) and traffic again. `can_loopback`/`can_crosswire` still
+  pass with the new `disable()` (INIT + clock stop request before reset and clock gate).
 - **Trap found (4 Dec 2026): the HAL's `defmt` feature + a CTIMER3/4 time driver wedged the bus at boot.**
   `clocks::init` logs (`debug!`) before `time_driver::init`; the examples' `defmt::timestamp!` calls `Instant::now()`,
   which read CTIMER4 with the async APB bridge still off (the ASYNC_SYSCON trap). Fixed: the driver's `now()` returns
@@ -334,10 +366,8 @@ checks it) comes after the clock code; MRT/UTICK/RTC maybe later.
 
 ## Next steps (for the next session)
 
-1. CAN async layer (`embassy` feature): an `InterruptHandler` for `CANn_IRQ0/1` waking `embassy-sync` wakers, async
-   transmit / receive / TX event on top of `mcan`'s `Can` (design to agree with the user first).
-2. **USB1 HS** (`embassy-usb-driver`). USART is deferred (see the driver plan).
-3. The RIT time driver (`time-driver-rit`, tick = system clock; see "Time driver"); the rest of the driver plan.
+1. **USB1 HS** (`embassy-usb-driver`). USART is deferred (see the driver plan).
+2. The RIT time driver (`time-driver-rit`, tick = system clock; see "Time driver"); the rest of the driver plan.
 
 Conventions that came up while scaffolding:
 - In `const` contexts use `core::assert!`: the crate-wide `assert!` from `fmt.rs` is defmt's, which isn't const.

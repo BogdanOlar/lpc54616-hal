@@ -1,58 +1,65 @@
-//! CAN FD (Bosch M_CAN 3.2.1, two instances), through the [`mcan`] crate.
+//! CAN FD (Bosch M_CAN 3.2.1, two instances).
 //!
-//! [`mcan`] drives the controller: bit timing, message RAM layout, filters, transmit buffers and queues, receive
-//! FIFOs, the transmit event FIFO and interrupts. This module supplies what is specific to the LPC546xx, as an
-//! [`mcan::core::Dependencies`] implementation: the CAN clock (`CANnCLKDIV`), the clock gate and reset, the pins, and
-//! the message RAM base address (`MRBA`).
+//! [`Can`] is the driver: blocking ([`Can::new_blocking`]) or async (`Can::new`, feature `embassy`), in the style
+//! of embassy-stm32's FDCAN driver. It runs on the [`mcan`] crate, which does the M_CAN work (bit timing, message RAM
+//! layout, filters, transmit queue, FIFOs); the driver adds the interrupt handler, the configuration `mcan` doesn't
+//! cover (operating modes, non-ISO CAN FD, transmitter delay compensation, the global filter), error reporting and
+//! bus-off recovery.
 //!
 //! ```rust,ignore
-//! use lpc54616_hal::can::{self, mcan};
-//! use mcan::generic_array::typenum::consts::*;
-//! use mcan::messageram::SharedMemory;
+//! use lpc54616_hal::can::{self, BitTiming, Can, Config, DataPhase, Frame, MessageRam, StandardId};
 //!
-//! struct Capacities;
-//! impl mcan::messageram::Capacities for Capacities {
-//!     type StandardFilters = U1;
-//!     type ExtendedFilters = U1;
-//!     type RxBufferMessage = mcan::message::rx::Message<64>;
-//!     type DedicatedRxBuffers = U0;
-//!     type RxFifo0Message = mcan::message::rx::Message<64>;
-//!     type RxFifo0 = U8;
-//!     type RxFifo1Message = mcan::message::rx::Message<64>;
-//!     type RxFifo1 = U0;
-//!     type TxMessage = mcan::message::tx::Message<64>;
-//!     type TxBuffers = U4;
-//!     type DedicatedTxBuffers = U0;
-//!     type TxEventFifo = U4;
-//! }
+//! bind_interrupts!(struct Irqs {
+//!     CAN0_IRQ0 => can::InterruptHandler<peripherals::CAN0>;
+//! });
 //!
-//! static mut MESSAGE_RAM: SharedMemory<Capacities> = SharedMemory::new();
+//! let ram = cortex_m::singleton!(: MessageRam = MessageRam::new()).unwrap();
+//! // 60 MHz CAN clock: 500 kbit/s = 6 x 20 tq, 2 Mbit/s data phase = 2 x 15 tq, both sampled at 80 %.
+//! let mut config = Config::new(60_000_000, BitTiming::new(500_000, 15, 4, 4));
+//! config.data_phase = Some(DataPhase {
+//!     timing: BitTiming::new(2_000_000, 11, 3, 3),
+//!     bit_rate_switching: true,
+//!     tdc: None,
+//! });
+//! let mut can = Can::new(p.CAN0, p.PIO1_2, p.PIO1_3, Irqs, ram, config).unwrap();
 //!
-//! let message_ram = unsafe { &mut *(&raw mut MESSAGE_RAM) };
-//! let deps = can::Dependencies::new(p.CAN0, p.PIO1_2, p.PIO1_3, 60_000_000, message_ram);
-//! let mut can = mcan::bus::CanConfigurable::new(500.kHz(), deps, message_ram).unwrap();
+//! can.write(&Frame::new(StandardId::new(0x123).unwrap(), &[1, 2, 3]).unwrap()).await?;
+//! let envelope = can.read().await;
+//!
+//! // Concurrent use: the parts borrow disjoint pieces of the driver.
+//! let can::Parts { mut tx, mut rx, mut tx_events, mut properties } = can.split();
 //! ```
+//!
+//! Errors are collected in one place, whoever sees them first (the interrupt handler or a status call):
+//! [`Properties::take_errors`] / `wait_errors` report protocol errors, RX FIFO overruns, lost transmit events and bus
+//! state changes; after bus-off the node stays off the bus until [`Properties::recover`].
+//!
+//! For direct use of `mcan`, [`Dependencies`] is the [`mcan::core::Dependencies`] implementation the driver itself
+//! uses: the CAN clock (`CANnCLKDIV`), the clock gate and reset, the pins, and the message RAM base address (`MRBA`).
+//! The `can_loopback` and `can_crosswire` examples use it that way.
 //!
 //! # CAN clock
 //!
-//! The M_CAN clock is the main clock divided by 1..=256 (`CANnCLKDIV`); [`Dependencies::new`] takes the frequency and
-//! panics unless it is a whole fraction of the main clock and at most [`MAX_CAN_CLOCK_HZ`] (80 MHz). The bit timing is
-//! made from it, so pick one that the bit rates divide: 60 MHz (180 MHz / 3) works for 125 kbit/s to 5 Mbit/s. The
-//! host clock `mcan` is given is the AHB clock.
+//! The M_CAN clock is the main clock divided by 1..=256 (`CANnCLKDIV`); [`Config::can_clock_hz`] (and
+//! [`Dependencies::new`]) give the frequency, and panic unless it is a whole fraction of the main clock and at most
+//! [`MAX_CAN_CLOCK_HZ`] (80 MHz). The bit timing is made from it, so pick one that the bit rates divide: 60 MHz
+//! (180 MHz / 3) works for 125 kbit/s to 5 Mbit/s. The host clock `mcan` is given is the AHB clock.
 //!
 //! # Message RAM
 //!
-//! The message RAM is any SRAM (`SharedMemory`, typically a `static`). The M_CAN addresses it with 16-bit offsets from
-//! `MRBA`, which [`Dependencies::new`] sets to the 64 KB block the memory starts in: the memory must not cross a 64 KB
-//! boundary (0x2001_0000, 0x2002_0000), or `CanConfigurable::new` fails with `MemoryNotAddressableError`. A static in a
+//! The message RAM is any SRAM ([`MessageRam`], i.e. `mcan`'s `SharedMemory`, typically a `static`). The M_CAN
+//! addresses it with 16-bit offsets from `MRBA`, which [`Dependencies::new`] sets to the 64 KB block the memory starts
+//! in: the memory must not cross a 64 KB boundary (0x2001_0000, 0x2002_0000), or `Can::new` fails with
+//! [`ConfigError::MessageRamNotAddressable`] (`CanConfigurable::new` with `MemoryNotAddressableError`). A static in a
 //! small program's `.bss` sits in SRAM0 (0x2000_0000..0x2001_0000); a firmware can also give it its own linker section.
 //! Each instance has its own `MRBA`, so the two can use different blocks.
 //!
 //! # Interrupts
 //!
-//! Each instance has two interrupt lines (`CANn_IRQ0`, `CANn_IRQ1`); `mcan`'s `InterruptConfiguration` routes its
-//! interrupt sources to them. Bind them with [`bind_interrupts!`](crate::bind_interrupts) to your own handler, or
-//! leave them disabled and poll.
+//! Each instance has two interrupt lines (`CANn_IRQ0`, `CANn_IRQ1`). The async driver uses line 0 only, with
+//! `InterruptHandler`; the blocking driver none. With `mcan` used directly, its
+//! `InterruptConfiguration` routes the interrupt sources to them: bind them with
+//! [`bind_interrupts!`](crate::bind_interrupts) to your own handler, or leave them disabled and poll.
 
 #![macro_use]
 
@@ -60,6 +67,20 @@ use embassy_hal_internal::{Peri, PeripheralType};
 pub use mcan;
 use mcan::core::fugit::HertzU32;
 use mcan::messageram::{Capacities, SharedMemory};
+
+mod driver;
+mod frame;
+
+#[cfg(feature = "embassy")]
+pub use driver::InterruptHandler;
+pub(crate) use driver::State;
+pub use driver::{
+    BitTiming, BusState, Can, CanRx, CanTx, CanTxEvents, Config, ConfigError, DataPhase, DefaultCapacities,
+    ErrorCounters, Errors, MessageRam, OperatingMode, Parts, Properties, ProtocolError, ProtocolErrors, Tdc, TxOrder,
+    WriteError,
+};
+pub use frame::{Envelope, ExtendedId, Frame, Id, StandardId, TxEvent};
+pub use mcan::filter::{Action, ExtFilter, Filter};
 
 use crate::gpio::{AfConfig, AnyPin, Pin, SealedPin as _};
 use crate::pac::iocon::vals::Func;
@@ -156,6 +177,9 @@ pub(crate) trait SealedInstance {
 
     fn regs() -> pac::can::Can;
 
+    /// State shared with the async driver's interrupt handler.
+    fn state() -> &'static State;
+
     /// Sets `CANnCLKDIV` to divide by `div` (1..=256) and starts it.
     fn set_clock_divider(div: u32) {
         let reg = match Self::N {
@@ -185,9 +209,23 @@ pub(crate) trait SealedInstance {
         });
     }
 
-    /// Reset asserted, clock gate off, divider halted.
+    /// Stops the M_CAN, then: reset asserted, clock gate off, divider halted.
+    ///
+    /// The M_CAN is an AHB master (it reads and writes the message RAM itself), so it is stopped the way the Bosch
+    /// M_CAN manual describes before its clocks go off (3.1.8): CCCR.INIT first (stops CAN traffic at once, 3.1.1),
+    /// then a clock stop request (CCCR.CSR), whose acknowledge (CSA) means it is ready. CSA waits for pending
+    /// transmissions, which INIT stopped, so the wait is bounded.
     fn disable() {
         let n = Self::N;
+        let cccr = Self::regs().cccr();
+        cccr.modify(|w| w.set_init(true));
+        while !cccr.read().init() {}
+        cccr.modify(|w| w.set_csr(true));
+        for _ in 0..100_000 {
+            if cccr.read().csa() {
+                break;
+            }
+        }
         pac::SYSCON.presetctrlset1().write(|w| match n {
             0 => w.set_mcan0_rst(true),
             _ => w.set_mcan1_rst(true),
@@ -238,6 +276,11 @@ macro_rules! impl_can {
             #[inline(always)]
             fn regs() -> crate::pac::can::Can {
                 crate::pac::$inst
+            }
+
+            fn state() -> &'static crate::can::State {
+                static STATE: crate::can::State = crate::can::State::new();
+                &STATE
             }
         }
 

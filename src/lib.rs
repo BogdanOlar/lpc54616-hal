@@ -40,6 +40,22 @@ pub use embassy_hal_internal::{Peri, PeripheralType};
 /// The register-level API this HAL is built on, for whatever the drivers don't cover.
 pub use lpc54616_pac as pac;
 
+trait SealedMode {}
+
+/// Driver mode: [`Blocking`] or [`Async`].
+#[allow(private_bounds)]
+pub trait Mode: SealedMode {}
+
+/// Blocking mode: the driver polls the hardware, no interrupts.
+pub struct Blocking;
+/// Async mode: the driver's futures are woken by its interrupt handler (needs the `embassy` feature to construct).
+pub struct Async;
+
+impl SealedMode for Blocking {}
+impl Mode for Blocking {}
+impl SealedMode for Async {}
+impl Mode for Async {}
+
 /// Makes the link fail unless `lpc54616-boot.x` (the boot header with the vector checksum and ECRP = 0xFFFFFFFF) is
 /// part of it: without the header, cortex-m-rt's vector table would sit at 0x0 with ECRP = 0, which may lock SWD.
 #[cfg(feature = "rt")]
