@@ -378,7 +378,7 @@ checks it) comes after the clock code; MRT/UTICK/RTC maybe later.
 
 ## Open questions
 
-- Firmware crate location: own repo next to this one (assumed), depending on this HAL by path.
+- (Decided 4 Dec 2026: the firmware lives in `~/Workspace/Projects/waveshare-usb-can-fd-rs`, own repo, HAL by path.)
 
 ## State (3 Dec 2026)
 
@@ -413,8 +413,8 @@ checks it) comes after the clock code; MRT/UTICK/RTC maybe later.
 
 ## Next steps (for the next session)
 
-1. The adapter firmware (USB vendor class with 5 bulk endpoints, 04d8:0053; protocol port of `ws_proto.c`), in its
-   own repo. USART is deferred (see the driver plan).
+1. The adapter firmware: `~/Workspace/Projects/waveshare-usb-can-fd-rs` (scaffold 4 Dec 2026; its `CLAUDE.md` has
+   the plan). HAL work now comes from its needs (first: a read-only EEPROM driver for the serial). USART is deferred.
 2. The RIT time driver (`time-driver-rit`, tick = system clock; see "Time driver"); the rest of the driver plan.
 
 Conventions that came up while scaffolding:
