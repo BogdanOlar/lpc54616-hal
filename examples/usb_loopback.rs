@@ -11,7 +11,8 @@
 //!   USB.15's `HoldAndSkip` covers.
 //!
 //! The USB.15 mode is chosen at build time with the `USB15` environment variable: `off`, `hold`, `skip` (default:
-//! the driver's default, `HoldAndSkip`). The device logs the driver's USB.15 counters when they change.
+//! the driver's default, `HoldAndSkip`). The device logs the driver's USB.15 counters when they change, and the bus
+//! events embassy-usb hands to its handlers (reset, address, configured, suspend/resume).
 
 #![no_std]
 #![no_main]
@@ -23,7 +24,7 @@ use embassy_executor::Spawner;
 use embassy_futures::join::join4;
 use embassy_time::{Instant, Timer};
 use embassy_usb::driver::{Endpoint as _, EndpointError, EndpointIn as _, EndpointOut as _};
-use embassy_usb::{Builder, UsbDevice};
+use embassy_usb::{Builder, Handler, UsbDevice};
 use lpc54616_hal::clocks::{ClkIn, ClockConfig, PllSource};
 use lpc54616_hal::usb::{self, Driver, Usb15Workaround};
 use lpc54616_hal::{bind_interrupts, peripherals};
@@ -73,6 +74,31 @@ const PATTERN: [u8; 64] = {
 
 type UsbDriver<'d> = Driver<'d, peripherals::USB1>;
 
+/// Logs the device state changes embassy-usb reports.
+struct Events;
+
+impl Handler for Events {
+    fn reset(&mut self) {
+        info!("event: bus reset");
+    }
+
+    fn addressed(&mut self, addr: u8) {
+        info!("event: address {}", addr);
+    }
+
+    fn configured(&mut self, configured: bool) {
+        info!("event: configured {}", configured);
+    }
+
+    fn suspended(&mut self, suspended: bool) {
+        if suspended {
+            info!("event: suspended");
+        } else {
+            info!("event: resumed");
+        }
+    }
+}
+
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
     let mut config = lpc54616_hal::Config::default();
@@ -91,6 +117,7 @@ async fn main(_spawner: Spawner) {
     config.max_power = 100;
     config.max_packet_size_0 = 64;
 
+    let mut events = Events;
     let mut config_desc = [0; 256];
     let mut bos_desc = [0; 64];
     let mut control_buf = [0; 64];
@@ -102,6 +129,8 @@ async fn main(_spawner: Spawner) {
         &mut [],
         &mut control_buf,
     );
+
+    builder.handler(&mut events);
 
     let mut function = builder.function(0xFF, 0, 0);
     let mut interface = function.interface();

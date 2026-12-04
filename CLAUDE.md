@@ -52,7 +52,7 @@ Not decided yet: see "Open questions".
 | `examples/can_loopback.rs` | both instances in internal loopback (TEST.LBCK + CCCR.MON: nothing on the bus), classic + FD + BRS frames; ends "all passed" |
 | `examples/can_async.rs` | the driver: blocking internal loopback, async 48-frame bursts both ways with TX events, ACK errors to error passive against a bus-monitoring node, drop + rebuild; needs `defmt,embassy,time-driver-ctimer4`; ends "all passed" (board, 4 Dec 2026) |
 | `src/usb.rs`, `src/usb/driver.rs`, `src/usb/ram.rs` | USB1 HS device (`embassy` only): `Driver::new(p.USB1, p.USBHSH, Irqs, usb::Config)` implements `embassy_usb_driver::Driver`; PHY/PLL bring-up, USB RAM layout, errata (see "USB") |
-| `examples/usb_loopback.rs` + `scripts/usb_loopback.py` | c0de:cafe vendor bulk loopback (0x01 -> 0x81, 0x82 always armed with a pattern); host script: info, echo, usb15, prearmed, speed; `USB15=off/hold/skip` env at build time picks the workaround mode |
+| `examples/usb_loopback.rs` + `scripts/usb_loopback.py` | c0de:cafe vendor bulk loopback (0x01 -> 0x81, 0x82 always armed with a pattern; logs embassy-usb's bus events); host script: info, echo, usb15, prearmed, speed; `USB15=off/hold/skip` env at build time picks the workaround mode |
 | `examples/can_crosswire.rs` | CAN0 <-> CAN1 over the board's two ports wired together, both directions, TX events, no bus errors; ends "all passed" |
 
 Planned (efm32xg-hal style): `testsuite/` workspace member with `embedded-test` on-device tests
@@ -339,7 +339,17 @@ the layout leaves room); USB.15 handled in the driver, mode in `usb::Config.usb1
   byte (both IN armed after the OUT and pre-armed); `Hold` fixes the after-OUT case only; `HoldAndSkip` fixes both
   (holds 288, skips 288, too late 0)**; 511-byte ping-pong 11.5k round trips/s (87 us), 4095-byte echoes 7.0 MB/s
   each way; 3 x `usbreset` + pyusb `reset()` mid-run re-enumerate at high speed and keep working.
-- Not tested yet: unplug/replug, suspend/resume (needs root for autosuspend), Windows hosts, full-speed hubs (USB.6).
+- **Suspend/resume (board, 4 Dec 2026):** with `power/control` = `auto` (root) and a 1 s delay, the idle device
+  suspends (`event: suspended` from embassy-usb's handler); opening it with pyusb resumes it without a bus reset; full
+  `usb_loopback.py` passes after each of 3 resumes, speed unchanged. Each power-up also logs suspended -> resumed
+  (~360 ms) before the first bus reset: the bus idles until the host resets the device.
+- **Unplug/replug (board, 4 Dec 2026):** the board is bus-powered (the J-Link doesn't power it), so unplugging is a
+  power cycle (probe-rs loses the target) and the driver's VBUS-lost (DCON_C) path can't happen. Cold boot from flash
+  without the debugger: enumerates at 480M, full `usb_loopback.py` passes.
+- Seen, not looked into: every pyusb session logs several `loopback: disabled`/`configured` pairs (embassy-usb
+  disabling and re-enabling the endpoints, probably on SET_CONFIGURATION/SET_INTERFACE from pyusb); between
+  transfers, nothing lost.
+- Not tested yet: Windows hosts, full-speed hubs (USB.6).
 
 ## Time driver
 
@@ -403,8 +413,8 @@ checks it) comes after the clock code; MRT/UTICK/RTC maybe later.
 
 ## Next steps (for the next session)
 
-1. USB leftovers: unplug/replug and suspend/resume on the board; then the adapter firmware's own vendor class (5 bulk
-   endpoints, 04d8:0053) can start in its own repo. USART is deferred (see the driver plan).
+1. The adapter firmware (USB vendor class with 5 bulk endpoints, 04d8:0053; protocol port of `ws_proto.c`), in its
+   own repo. USART is deferred (see the driver plan).
 2. The RIT time driver (`time-driver-rit`, tick = system clock; see "Time driver"); the rest of the driver plan.
 
 Conventions that came up while scaffolding:
