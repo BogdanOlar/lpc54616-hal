@@ -808,13 +808,17 @@ impl<T: Instance> driver::EndpointOut for Endpoint<'_, T, Out> {
         // Arm unless a packet is already in (or on its way, if an earlier read was dropped while armed).
         poll_fn(|cx| {
             self.check_enabled(cx)?;
-            if s.done.load(Relaxed) & b != 0 {
-                return Poll::Ready(Ok(()));
-            }
-            if s.armed.load(Relaxed) & b == 0 && s.stalled.load(Relaxed) & b == 0 {
-                arm_out::<T>(n, self.info.max_packet_size);
-            }
-            Poll::Pending
+            // In a critical section: the interrupt handler clears `armed` and sets `done` together, so a completion
+            // between the two reads would look like "not armed, nothing in": arming again would lose the packet.
+            critical_section::with(|_| {
+                if s.done.load(Relaxed) & b != 0 {
+                    return Poll::Ready(Ok(()));
+                }
+                if s.armed.load(Relaxed) & b == 0 && s.stalled.load(Relaxed) & b == 0 {
+                    arm_out::<T>(n, self.info.max_packet_size);
+                }
+                Poll::Pending
+            })
         })
         .await?;
 
@@ -864,14 +868,18 @@ impl<T: Instance> driver::EndpointIn for Endpoint<'_, T, In> {
 
         poll_fn(|cx| {
             self.check_enabled(cx)?;
-            if s.done.fetch_and(!b, Relaxed) & b != 0 {
-                Poll::Ready(Ok(()))
-            } else if s.armed.load(Relaxed) & b == 0 {
-                // Taken back by a stall.
-                Poll::Ready(Err(EndpointError::Disabled))
-            } else {
-                Poll::Pending
-            }
+            // In a critical section: the interrupt handler clears `armed` and sets `done` together, so a completion
+            // between the two reads would look like "not armed, not done": a stall.
+            critical_section::with(|_| {
+                if s.done.fetch_and(!b, Relaxed) & b != 0 {
+                    Poll::Ready(Ok(()))
+                } else if s.armed.load(Relaxed) & b == 0 {
+                    // Taken back by a stall.
+                    Poll::Ready(Err(EndpointError::Disabled))
+                } else {
+                    Poll::Pending
+                }
+            })
         })
         .await
     }

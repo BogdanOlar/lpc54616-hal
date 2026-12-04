@@ -329,7 +329,10 @@ the layout leaves room); USB.15 handled in the driver, mode in `usb::Config.usb1
   handler saw the interrupt with Active clear; EP0 keeps Active set, the handler clears it), `enabled`, `stalled`,
   `toggle_reset` (TR with the next arming). OUT always armed with mps (USB.1), length = armed - remaining. `read` arms
   only while waiting (NAK backpressure); `write` waits until the host took the packet. Futures are cancel-safe (an
-  armed endpoint stays armed and is picked up by the next call). Bus reset (DRES_C): list reset (D on all), state
+  armed endpoint stays armed and is picked up by the next call). The futures read `done` and `armed` together in a
+  critical section: the handler clears one and sets the other, and a completion between two separate reads looked
+  like "neither" (fixed 5 Dec 2026: `write` returned `Disabled` for a packet the host had taken, hundreds of times
+  per second under CAN traffic; `read` could re-arm over a packet just received). Bus reset (DRES_C): list reset (D on all), state
   cleared, `resets` counter aborts control transfers in progress.
 - **USB.15** (`Usb15Workaround::{Off, Hold, HoldAndSkip}`, default `HoldAndSkip`): an OUT of len % 8 == 4 starts a
   hold (INTONNAK_AI/CI on); IN arming with data waits; any IN event (NAK or data) ends it; IN events are processed
@@ -350,9 +353,8 @@ the layout leaves room); USB.15 handled in the driver, mode in `usb::Config.usb1
 - **Unplug/replug (board, 4 Dec 2026):** the board is bus-powered (the J-Link doesn't power it), so unplugging is a
   power cycle (probe-rs loses the target) and the driver's VBUS-lost (DCON_C) path can't happen. Cold boot from flash
   without the debugger: enumerates at 480M, full `usb_loopback.py` passes.
-- Seen, not looked into: every pyusb session logs several `loopback: disabled`/`configured` pairs (embassy-usb
-  disabling and re-enabling the endpoints, probably on SET_CONFIGURATION/SET_INTERFACE from pyusb); between
-  transfers, nothing lost.
+- Seen before 5 Dec 2026: every pyusb session logged several `loopback: disabled`/`configured` pairs. Probably the
+  `done`/`armed` race above (spurious `Disabled` from `write`); not rechecked with `usb_loopback` since the fix.
 - Not tested yet: Windows hosts, full-speed hubs (USB.6).
 
 ## EEPROM
