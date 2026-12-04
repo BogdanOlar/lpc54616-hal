@@ -356,8 +356,13 @@ the layout leaves room); USB.15 handled in the driver, mode in `usb::Config.usb1
 - **Unplug/replug (board, 4 Dec 2026):** the board is bus-powered (the J-Link doesn't power it), so unplugging is a
   power cycle (probe-rs loses the target) and the driver's VBUS-lost (DCON_C) path can't happen. Cold boot from flash
   without the debugger: enumerates at 480M, full `usb_loopback.py` passes.
-- Seen before 5 Dec 2026: every pyusb session logged several `loopback: disabled`/`configured` pairs. Probably the
-  `done`/`armed` race above (spurious `Disabled` from `write`); not rechecked with `usb_loopback` since the fix.
+- **The `loopback: disabled`/`configured` pairs were the `done`/`armed` race** (checked 5 Dec 2026, same board, same
+  script, the commit before the fix built from a worktree):
+  - before the fix: full `usb_loopback.py` plus 10 more `echo` runs (~12 000 transfers) logged 41 `loopback: disabled`;
+    the first full run **failed with 1 wrong echo out of 1098** (likely a multi-packet echo cut short when `write`
+    returned the spurious `Disabled`; not reproduced in the next 10 runs);
+  - after the fix: full `usb_loopback.py` twice plus 8 `echo` runs: **0 `disabled`, 0 wrong**, USB.15 969 holds /
+    969 skips / 0 too late; 511-byte ping-pong 11 965-12 134 round trips/s (83 us), 4095-byte echoes 7.1-7.2 MB/s.
 - Not tested yet: Windows hosts, full-speed hubs (USB.6).
 
 ## EEPROM
