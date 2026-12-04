@@ -166,3 +166,6 @@ required-features = ["defmt", "embassy", "time-driver-ctimer4"]
 [[example]]
 name = "usb_loopback"
 required-features = ["defmt", "embassy", "time-driver-ctimer4"]
+
+[[example]]
+name = "eeprom_read"

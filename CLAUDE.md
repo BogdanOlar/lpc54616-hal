@@ -54,6 +54,8 @@ Not decided yet: see "Open questions".
 | `src/usb.rs`, `src/usb/driver.rs`, `src/usb/ram.rs` | USB1 HS device (`embassy` only): `Driver::new(p.USB1, p.USBHSH, Irqs, usb::Config)` implements `embassy_usb_driver::Driver`; PHY/PLL bring-up, USB RAM layout, errata (see "USB") |
 | `examples/usb_loopback.rs` + `scripts/usb_loopback.py` | c0de:cafe vendor bulk loopback (0x01 -> 0x81, 0x82 always armed with a pattern; logs embassy-usb's bus events); host script: info, echo, usb15, prearmed, speed; `USB15=off/hold/skip` env at build time picks the workaround mode |
 | `examples/can_crosswire.rs` | CAN0 <-> CAN1 over the board's two ports wired together, both directions, TX events, no bus errors; ends "all passed" |
+| `src/eeprom.rs` | **read-only** EEPROM driver: `Eeprom::new(p.EEPROM)`, `read(offset, &mut [u8])`, `read_words(word, &mut [u32])`, `OutOfBounds` (see "EEPROM") |
+| `examples/eeprom_read.rs` | the whole EEPROM as words, as bytes at odd offsets, and after drop + rebuild, all equal; bounds; page 2's first 20 bytes; ends "all passed" |
 
 Planned (efm32xg-hal style): `testsuite/` workspace member with `embedded-test` on-device tests
 (`~/Workspace/Projects/efm32xg-hal/testsuite` is the template).
@@ -202,7 +204,8 @@ The SDK clock code (`fsl_clock.c`, same mcux-sdk-ng tree, LPC54628 drivers) is t
 | 7 | **dma** | embassy-nxp `src/dma/lpc55.rs` | same IP; descriptor table 512-byte aligned; channel n<16 = Flexcomm n/2 |
 | 8 | **can** (M_CAN) | `mcan` 0.7 crate + `mcan_core::Dependencies`, Bosch manual, PAC `can` | **blocking done, tested on the board** (see "CAN"); async wrapper with embassy-sync still to do |
 | 9 | **usb** (USB1 HS, `embassy-usb-driver`) | `lpc55-hal` `drivers/usbd`, `lpc-usbd`, NXP SDK `usb_device_lpcip3511.c` | **done, tested on the board** (see "USB") |
-| 10 | wwdt, eeprom (read-only serial at `0x40108100`), sct pwm, spi/i2c | embassy-nxp lpc55 | as needed |
+| 10 | **eeprom** (read-only) | UM10912 ch. 47, data sheet table 23, Zephyr repo `fw/src/eeprom_ro.c` | **done, tested on the board** (see "EEPROM") |
+| 11 | wwdt, sct pwm, spi/i2c | embassy-nxp lpc55 | as needed |
 
 Local references:
 - **embassy repo:** `~/Workspace/Repos/embassy` (rev `1aabf6140`, 7 Nov 2026): `embassy-nxp/src/*/lpc55.rs` drive
@@ -351,6 +354,22 @@ the layout leaves room); USB.15 handled in the driver, mode in `usb::Config.usb1
   transfers, nothing lost.
 - Not tested yet: Windows hosts, full-speed hubs (USB.6).
 
+## EEPROM
+
+Written 4 Dec 2026 (`src/eeprom.rs`), **read-only by design**: no write, erase or program API, and the driver never
+touches `CMD`, `AUTOPROG` or `WSTATE`. The NXP SDK's `EEPROM_Init` is not read-only (it ends with an erase/program
+command): don't port it.
+- `new`: clock on (AHBCLKCTRL0), power up only if off (PDRUNCFG1 `PD_EEPROM`, PDRUNCFG0 VD6, the controller's
+  PWRDWN; all on after reset), 200 us wait only then; CLKDIV = `ceil(ahb_clk / 1.5 MHz) - 1` (panics if that falls
+  under 800 kHz, only possible below 3 MHz); RWSTATE from the data sheet's minimums (RPHASE1 >= 70 ns, RPHASE2 >= 35 ns,
+  table 23; UM10912's formula is garbled) but never below the reset/SDK values 15/8 cycles, which cover up to 214 MHz.
+  No reset pulse (the reference code that read this board didn't need one). Drop: clock off, power left on.
+- Reads are volatile 32-bit word reads (as the reference code); `read` takes any offset/length and reads the words
+  around it, bytes in memory order.
+- **Board test (4 Dec 2026)**, `eeprom_read` at 180 MHz: CLKDIV `0x77` (1.5 MHz), RWSTATE `0xE07`, PWRDWN 0; 16 KB as
+  words in 135k cycles (~33 cycles per word); bytes at odd offsets and a re-read after drop + rebuild match; bounds
+  OK; page 2 reads the serial number (words byte-reversed); no word of the EEPROM reads `0xFFFFFFFF`.
+
 ## Time driver
 
 **Decided (user, 3 Dec 2026):** user-selectable by feature, one per CTIMER instance: `time-driver-ctimer0` …
@@ -396,6 +415,7 @@ checks it) comes after the clock code; MRT/UTICK/RTC maybe later.
 - **Clocks done**, 180 MHz from the crystal tested on the board (see "Clocks").
 - **GPIO done**, tested on the board (see "GPIO").
 - **CAN blocking done**, tested on the board (see "CAN").
+- **EEPROM (read-only) done**, tested on the board (4 Dec 2026, see "EEPROM").
 - **USB1 driver done, tested on the board (4 Dec 2026)**: see "USB".
 - **CAN driver (`can::Can`, blocking + async) tested on the board (4 Dec 2026):** `can_async` ends "all passed":
   48-frame bursts both ways in ~10.9 ms each (500k/2M, 64-byte FD frames among them), TX events in order, no errors;
@@ -414,7 +434,7 @@ checks it) comes after the clock code; MRT/UTICK/RTC maybe later.
 ## Next steps (for the next session)
 
 1. The adapter firmware: `~/Workspace/Projects/waveshare-usb-can-fd-rs` (scaffold 4 Dec 2026; its `CLAUDE.md` has
-   the plan). HAL work now comes from its needs (first: a read-only EEPROM driver for the serial). USART is deferred.
+   the plan). HAL work now comes from its needs (the read-only EEPROM driver is done). USART is deferred.
 2. The RIT time driver (`time-driver-rit`, tick = system clock; see "Time driver"); the rest of the driver plan.
 
 Conventions that came up while scaffolding:

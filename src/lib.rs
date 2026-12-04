@@ -26,6 +26,7 @@ pub(crate) mod fmt;
 pub mod can;
 pub mod clocks;
 pub mod config;
+pub mod eeprom;
 pub mod gpio;
 #[cfg(feature = "sram-all")]
 mod sram;
