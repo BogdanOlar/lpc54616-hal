@@ -1,7 +1,9 @@
 //! Hardware abstraction layer for the NXP LPC54616 (Cortex-M4F, 180 MHz).
 //!
 //! Every driver has a blocking API, so the crate works without an async runtime. The `embassy` feature adds the
-//! async APIs (and `embedded-hal-async` impls); a `time-driver-*` feature provides the `embassy-time` driver.
+//! async APIs (and `embedded-hal-async` impls); a `time-driver-*` feature provides the `embassy-time` driver. The one
+//! exception is the `usb` module, an `embassy-usb` driver that only exists with `embassy` (`embassy-usb` runs without an
+//! executor too, under `embassy_futures::block_on`).
 //!
 //! Interrupts are bound by the application with [`bind_interrupts!`]: the HAL never defines an interrupt handler
 //! itself (the time driver's, once there is one, is the only exception), so any vector can get a hand-written
@@ -27,6 +29,8 @@ pub mod config;
 pub mod gpio;
 #[cfg(feature = "sram-all")]
 mod sram;
+#[cfg(feature = "embassy")]
+pub mod usb;
 
 #[cfg(feature = "_time-driver")]
 mod time_driver;

@@ -145,6 +145,10 @@ embassy_hal_internal::interrupt_mod!(
     SMARTCARD1,
 );
 
+// USB device (`usb.rs`): USB1 = high-speed device (PAC `USBHSD`), sharing its port with the host controller.
+#[cfg(feature = "embassy")]
+impl_usb!(USB1, USBHSD, USBHSH, USB1);
+
 // CAN (`can.rs`).
 impl_can!(CAN0, 0, CAN0_IRQ0, CAN0_IRQ1);
 impl_can!(CAN1, 1, CAN1_IRQ0, CAN1_IRQ1);

@@ -20,7 +20,7 @@ HAL for the **NXP LPC54616** (Cortex-M4F, 180 MHz max) on top of the user's own 
 
 | Topic | Decision |
 |---|---|
-| Embassy vs stand-alone | Every driver has a **blocking API, always built**. Feature **`embassy`** adds the async APIs and `embedded-hal-async` impls (wakers from `embassy-sync`; no executor dependency). Time driver behind **`time-driver-*`** features, independent of `embassy` (blocking code may use `embassy-time` too). |
+| Embassy vs stand-alone | Every driver has a **blocking API, always built** (exception, user 4 Dec 2026: **USB is async-only**, behind `embassy`; no `usb-device` driver, blocking users run `embassy-usb` under `block_on`). Feature **`embassy`** adds the async APIs and `embedded-hal-async` impls (wakers from `embassy-sync`; no executor dependency). Time driver behind **`time-driver-*`** features, independent of `embassy` (blocking code may use `embassy-time` too). |
 | Interrupts | **`bind_interrupts!`** (embassy typelevel interrupts, `embassy-hal-internal::interrupt_mod!`). The app owns every vector; drivers take `impl Binding<Irq, InterruptHandler<T>>`. The HAL never defines an `#[interrupt]` itself, except the time driver's when its feature is on. Stand-alone users can write their own handler for any vector. |
 | Driver API | **Embassy-style runtime**, not typestate: `Output::new(p.PIO1_12, Level::Low, …)`, `Input`, `Flex`, `AnyPin` holding a `u8` n = port*32 + pin (the PAC's flat `iocon.pin(n)` / `gpio.b(n)` index). Drivers take `Peri<'d, T>`; instance traits sealed; `impl_*!` macros per instance, invoked from `chip.rs`. |
 | Clocks | **`init(Config)`** sets up clocks (main clock, PLL, voltage, flash wait states) and stores the resulting frequencies in a global that drivers read. `Config::default()` = leave the boot ROM state (FRO 12 MHz). |
@@ -51,6 +51,8 @@ Not decided yet: see "Open questions".
 | `src/can.rs` | CAN: `Dependencies<'d, T>` (implements `mcan_core::Dependencies`; `mcan` is re-exported as `can::mcan`), sealed `Instance` (= `mcan_core::CanId` on `peripherals::CAN0/1`), `TxPin`/`RxPin`, `impl_can!`/`impl_can_pin!` (invoked in `chip.rs`) |
 | `examples/can_loopback.rs` | both instances in internal loopback (TEST.LBCK + CCCR.MON: nothing on the bus), classic + FD + BRS frames; ends "all passed" |
 | `examples/can_async.rs` | the driver: blocking internal loopback, async 48-frame bursts both ways with TX events, ACK errors to error passive against a bus-monitoring node, drop + rebuild; needs `defmt,embassy,time-driver-ctimer4`; ends "all passed" (board, 4 Dec 2026) |
+| `src/usb.rs`, `src/usb/driver.rs`, `src/usb/ram.rs` | USB1 HS device (`embassy` only): `Driver::new(p.USB1, p.USBHSH, Irqs, usb::Config)` implements `embassy_usb_driver::Driver`; PHY/PLL bring-up, USB RAM layout, errata (see "USB") |
+| `examples/usb_loopback.rs` + `scripts/usb_loopback.py` | c0de:cafe vendor bulk loopback (0x01 -> 0x81, 0x82 always armed with a pattern); host script: info, echo, usb15, prearmed, speed; `USB15=off/hold/skip` env at build time picks the workaround mode |
 | `examples/can_crosswire.rs` | CAN0 <-> CAN1 over the board's two ports wired together, both directions, TX events, no bus errors; ends "all passed" |
 
 Planned (efm32xg-hal style): `testsuite/` workspace member with `embedded-test` on-device tests
@@ -199,7 +201,7 @@ The SDK clock code (`fsl_clock.c`, same mcux-sdk-ng tree, LPC54628 drivers) is t
 | 6 | **usart** (Flexcomm) blocking + async | embassy-nxp `src/usart/lpc55.rs` | **Deferred (user, 3 Dec 2026):** the adapter firmware doesn't need it (logs go over defmt RTT), and testing it means soldering to the only board's PIO0_29/30. The Flexcomm instance trait comes with whichever Flexcomm driver is first. |
 | 7 | **dma** | embassy-nxp `src/dma/lpc55.rs` | same IP; descriptor table 512-byte aligned; channel n<16 = Flexcomm n/2 |
 | 8 | **can** (M_CAN) | `mcan` 0.7 crate + `mcan_core::Dependencies`, Bosch manual, PAC `can` | **blocking done, tested on the board** (see "CAN"); async wrapper with embassy-sync still to do |
-| 9 | **usb** (USB1 HS, `embassy-usb-driver`) | `lpc55-hal` `drivers/usbd`, `lpc-usbd`, NXP SDK `usb_device_lpcip3511.c` | biggest piece; errata USB.1/2/6/15 (planning notes) |
+| 9 | **usb** (USB1 HS, `embassy-usb-driver`) | `lpc55-hal` `drivers/usbd`, `lpc-usbd`, NXP SDK `usb_device_lpcip3511.c` | **done, tested on the board** (see "USB") |
 | 10 | wwdt, eeprom (read-only serial at `0x40108100`), sct pwm, spi/i2c | embassy-nxp lpc55 | as needed |
 
 Local references:
@@ -305,6 +307,40 @@ FDCAN, `mcan` inside. Choices:
   length), `embedded_can::Frame` impl. `TxEvent` carries marker/id/DLC/FD/BRS; no TX timestamp (`mcan` keeps the
   element header private).
 
+## USB
+
+Written 4 Dec 2026 (`src/usb.rs`, `src/usb/{driver,ram}.rs`), embassy-stm32-USB-shaped. Decisions (user, 4 Dec 2026):
+async-only (above); **single buffering** (embassy-usb-driver 0.2.2 on crates.io has no double-buffer alloc hooks;
+the layout leaves room); USB.15 handled in the driver, mode in `usb::Config.usb15`; **high-speed descriptors only**
+(embassy-usb 0.6 has no other-speed config; the driver logs the speed at each bus reset); test IDs **c0de:cafe**
+(udev rule `/etc/udev/rules.d/71-embassy-testusb.rules`, pyusb in `~/Workspace/Projects/waveshare-usb-can-fd-linux/.venv`).
+- **Bring-up** (`power_up`, Zephyr board.c + SDK `CLOCK_EnableUsbhs0DeviceClock`): asserts clk_in = 12 MHz crystal and
+  AHB >= 90 MHz (data sheet; UM says 60); VD3, VD5 (`vd_ok_load(4)`), USB RAM power, PHY (PDRUNCFG1), USBHSH clock on
+  for PORTMODE.DEV_ENABLE then off, USB PLL M 64 / N 4 / P 2 = 48 MHz (USBPLLCTRL `0xD3F`), **USB1CLKSEL before
+  USB1CLKDIV** (trap: the divider's REQFLAG stays 1 without an input clock, and USB1CLKSEL is "none" at reset), USB1D +
+  USB1RAM clocks, USB1D reset pulse, USB RAM zeroed. DEVCMDSTAT = DEV_EN + FORCE_NEEDCLK, LPM_SUP off. INFO reads 2.0.
+- **USB RAM** (`ram.rs`, driver-owned, keep it out of `memory.x`): list at 0x000 (EPLISTSTART), SETUP 0x080, EP0 OUT
+  0x0C0, EP0 IN 0x100, then one buffer per endpoint (mps rounded to 64) from 0x140. Every packet is copied.
+- **State machine**: `State` bit masks per physical endpoint n = 2*ep + IN: `armed` (driver set Active) -> `done` (the
+  handler saw the interrupt with Active clear; EP0 keeps Active set, the handler clears it), `enabled`, `stalled`,
+  `toggle_reset` (TR with the next arming). OUT always armed with mps (USB.1), length = armed - remaining. `read` arms
+  only while waiting (NAK backpressure); `write` waits until the host took the packet. Futures are cancel-safe (an
+  armed endpoint stays armed and is picked up by the next call). Bus reset (DRES_C): list reset (D on all), state
+  cleared, `resets` counter aborts control transfers in progress.
+- **USB.15** (`Usb15Workaround::{Off, Hold, HoldAndSkip}`, default `HoldAndSkip`): an OUT of len % 8 == 4 starts a
+  hold (INTONNAK_AI/CI on); IN arming with data waits; any IN event (NAK or data) ends it; IN events are processed
+  before OUT events in one handler run (an IN in the same batch can't be known to follow the OUT). `arm_in` runs the
+  handler body in a critical section first (closes the race with a just-completed OUT). `HoldAndSkip` also EPSKIPs
+  armed INs and re-arms them after the NAK (skip vs sent told apart by NBytes unchanged); `usb::usb15_stats` counts.
+- Interrupt IN endpoints run as generic (bulk) entries (USB.13); interrupt OUT periodic (keeps USB.13). Isochronous
+  refused. Remote wake-up `Unsupported` (USB.3). VBUS: `PowerDetected` once at start (bus-powered).
+- **Board test (4 Dec 2026)**, 180 MHz, `usb_loopback` + `scripts/usb_loopback.py`: enumerates at **480M** first
+  time; echo 1..1100 B all correct; **USB.15: with `Off`, 100 % of OUTs of 4 or 12 mod 16 zero the next IN's first
+  byte (both IN armed after the OUT and pre-armed); `Hold` fixes the after-OUT case only; `HoldAndSkip` fixes both
+  (holds 288, skips 288, too late 0)**; 511-byte ping-pong 11.5k round trips/s (87 us), 4095-byte echoes 7.0 MB/s
+  each way; 3 x `usbreset` + pyusb `reset()` mid-run re-enumerate at high speed and keep working.
+- Not tested yet: unplug/replug, suspend/resume (needs root for autosuspend), Windows hosts, full-speed hubs (USB.6).
+
 ## Time driver
 
 **Decided (user, 3 Dec 2026):** user-selectable by feature, one per CTIMER instance: `time-driver-ctimer0` …
@@ -350,6 +386,7 @@ checks it) comes after the clock code; MRT/UTICK/RTC maybe later.
 - **Clocks done**, 180 MHz from the crystal tested on the board (see "Clocks").
 - **GPIO done**, tested on the board (see "GPIO").
 - **CAN blocking done**, tested on the board (see "CAN").
+- **USB1 driver done, tested on the board (4 Dec 2026)**: see "USB".
 - **CAN driver (`can::Can`, blocking + async) tested on the board (4 Dec 2026):** `can_async` ends "all passed":
   48-frame bursts both ways in ~10.9 ms each (500k/2M, 64-byte FD frames among them), TX events in order, no errors;
   ACK errors against a bus-monitoring node, error passive (TEC 128) after 4.6 ms, `state_changed` at warning and
@@ -366,7 +403,8 @@ checks it) comes after the clock code; MRT/UTICK/RTC maybe later.
 
 ## Next steps (for the next session)
 
-1. **USB1 HS** (`embassy-usb-driver`). USART is deferred (see the driver plan).
+1. USB leftovers: unplug/replug and suspend/resume on the board; then the adapter firmware's own vendor class (5 bulk
+   endpoints, 04d8:0053) can start in its own repo. USART is deferred (see the driver plan).
 2. The RIT time driver (`time-driver-rit`, tick = system clock; see "Time driver"); the rest of the driver plan.
 
 Conventions that came up while scaffolding:
