@@ -323,6 +323,14 @@ checks it) comes after the clock code; MRT/UTICK/RTC maybe later.
 - **Clocks done**, 180 MHz from the crystal tested on the board (see "Clocks").
 - **GPIO done**, tested on the board (see "GPIO").
 - **CAN blocking done**, tested on the board (see "CAN"). The board now runs `can_crosswire` (idle after the test).
+- **Trap found (4 Dec 2026): the HAL's `defmt` feature + a CTIMER3/4 time driver wedged the bus at boot.**
+  `clocks::init` logs (`debug!`) before `time_driver::init`; the examples' `defmt::timestamp!` calls `Instant::now()`,
+  which read CTIMER4 with the async APB bridge still off (the ASYNC_SYSCON trap). Fixed: the driver's `now()` returns
+  0 until `init` has run (`running` flag). Every earlier example ran without the HAL's `defmt`, so it never showed.
+- **Recovering a board whose firmware wedges the bus** (probe-rs can't halt; DAP WAIT/FAULT, AP faults): SEGGER
+  `~/Programs/JLink/JLinkExe -device LPC54616J512 -if SWD -speed 4000 -autoconnect 1 -NoGui 1 -CommandFile f` with
+  `connect`, `r`, `loadfile <copy of an example ELF named *.elf>`, `r`, `g`, `exit`. J-Link's reset (VC_CORERESET +
+  SYSRESETREQ, "halt after bootloader") halts before user code; probe-rs's `--connect-under-reset` timed out.
 
 ## Next steps (for the next session)
 

@@ -14,7 +14,7 @@
 //! it again with `bind_interrupts!` gives a duplicate-symbol link error.
 
 use core::cell::{Cell, RefCell};
-use core::sync::atomic::{AtomicU32, Ordering, compiler_fence};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering, compiler_fence};
 use core::task::Waker;
 
 use critical_section::{CriticalSection, Mutex};
@@ -148,6 +148,10 @@ fn calc_now(period: u32, counter: u32) -> u64 {
 struct CtimerDriver {
     /// Half-laps of the counter since `init`. Only the interrupt handler writes it.
     period: AtomicU32,
+    /// `init` has run: before that the timer may be unclocked (CTIMER3/4: async APB bridge off, where a read stalls
+    /// the bus), so `now()` must not read it. A `defmt` timestamp calls `now()` from the first log line on, and
+    /// `clocks::init` logs before the time driver starts.
+    running: AtomicBool,
     /// The armed alarm (`u64::MAX`: none).
     alarm: Mutex<Cell<u64>>,
     queue: Mutex<RefCell<Queue>>,
@@ -155,6 +159,7 @@ struct CtimerDriver {
 
 embassy_time_driver::time_driver_impl!(static DRIVER: CtimerDriver = CtimerDriver {
     period: AtomicU32::new(0),
+    running: AtomicBool::new(false),
     alarm: Mutex::new(Cell::new(u64::MAX)),
     queue: Mutex::new(RefCell::new(Queue::new())),
 });
@@ -184,6 +189,7 @@ impl CtimerDriver {
         unsafe { instance::IRQ.enable() };
 
         r.tcr().write(|w| w.set_cen(true));
+        self.running.store(true, Ordering::Release);
     }
 
     fn on_interrupt(&self) {
@@ -254,6 +260,9 @@ impl CtimerDriver {
 
 impl Driver for CtimerDriver {
     fn now(&self) -> u64 {
+        if !self.running.load(Ordering::Acquire) {
+            return 0;
+        }
         let period = self.period.load(Ordering::Relaxed);
         compiler_fence(Ordering::Acquire);
         let counter = instance::REGS.tc().read();
