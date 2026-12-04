@@ -302,7 +302,8 @@ FDCAN, `mcan` inside. Choices:
 - **Errors go through one place:** every PSR read (`read_psr`) records LEC/DLEC into `State.errors` (reading PSR
   clears them, so whoever reads first records them); `service_flags` (handler, and `take_errors` with the error mask so
   blocking mode works too) clears only the IR flags it read. `Properties::{take_errors, wait_errors, bus_state,
-  error_counters, recover}`. Bus-off recovery is manual (`recover()` clears CCCR.INIT).
+  error_counters, protocol_status, recover}` (`protocol_status`: the raw PSR through `read_psr`, added 4 Dec 2026 for
+  the firmware's GetStatus). Bus-off recovery is manual (`recover()` clears CCCR.INIT).
 - `split(&mut self)` -> `Parts` (borrowed, two lifetimes: `CanTx<'a, 'd, …>`), so the M_CAN can't be clock-gated
   while a part lives. Reconfigure = drop + `Can::new` again with `reborrow()`ed singletons. Drop disables the NVIC line
   before `Dependencies` gates the clock.

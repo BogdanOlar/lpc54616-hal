@@ -910,6 +910,15 @@ impl<T: Instance, M: Mode> Properties<'_, T, M> {
         }
     }
 
+    /// The raw protocol status register (`PSR`), for hosts that want the M_CAN's own view (activity, last error
+    /// codes, bus state, received FD/BRS/ESI flags, transmitter delay compensation value).
+    ///
+    /// Reading `PSR` clears its last error codes; the driver records them first, so they still show up in
+    /// [`Self::take_errors`]. A second read right after this one sees `LEC` = `DLEC` = 7 ("no change").
+    pub fn protocol_status(&self) -> u32 {
+        read_psr::<T>().0
+    }
+
     /// The error counters.
     pub fn error_counters(&self) -> ErrorCounters {
         let ecr = T::regs().ecr().read();
