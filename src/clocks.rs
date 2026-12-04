@@ -13,7 +13,9 @@
 //! 1. FRO 12 MHz on, main clock = FRO 12 MHz, so that everything below happens at 12 MHz or less.
 //! 2. Core voltages (the undocumented POWER block, SDK `POWER_SetVoltageForFreq`) and flash wait states (SYSCON
 //!    FLASHCFG) for the new system clock. Both are safe at 12 MHz whatever they are set to, so the same order works
-//!    for raising and for lowering the clock.
+//!    for raising and for lowering the clock. The flash prefetch (FLASHCFG.PREFEN, off at reset) is turned on: code
+//!    runs from flash with up to 9 wait states, and the prefetch made a firmware's hot path about 12 % faster at
+//!    180 MHz.
 //! 3. Crystal oscillator on (if [`ClkIn`] is used), system PLL powered down, set up, powered up, locked. The PLL is
 //!    left powered down when unused.
 //! 4. AHB divider, then the main clock switched to its source.
@@ -271,10 +273,12 @@ pub(crate) fn init(config: &ClockConfig) {
     sys.mainclksela().write(|w| w.set_sel(Mainclksela::Fro12Mhz));
     sys.mainclkselb().write(|w| w.set_sel(Mainclkselb::Mainclksela));
 
-    // 2. Voltages and flash wait states for the new system clock.
+    // 2. Voltages and flash wait states for the new system clock, flash prefetch on.
     set_voltages(plan.freqs.ahb_clk);
-    sys.flashcfg()
-        .modify(|w| w.set_flashtim(flash_wait_states(plan.freqs.ahb_clk)));
+    sys.flashcfg().modify(|w| {
+        w.set_flashtim(flash_wait_states(plan.freqs.ahb_clk));
+        w.set_prefen(true);
+    });
 
     // 3. Clock sources. The PLL isn't in use now; power it down whatever comes next.
     sys.pdruncfgset0().write(|w| w.set_pden_sys_pll(true));

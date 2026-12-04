@@ -177,6 +177,9 @@ The SDK clock code (`fsl_clock.c`, same mcux-sdk-ng tree, LPC54628 drivers) is t
   covers lowering); PLL powered down; SYSOSC (VD2_ANA + PDRUNCFG1 SYSOSC, FREQRANGE/BYPASS); PLL: SYSPLLCLKSEL, VD3
   + wait `vd_ok_load(2)`, CTRL/NDEC/PDEC/MDEC each with a REQ latch, power up, wait LOCK; AHBCLKDIV; MAINCLKSELB.
   The SDK's lock speed-up (MDEC = `1<<18 | 0x5dd2` for 72 us) is left out: reserved bit, and lock comes without it.
+- **Flash prefetch on** (FLASHCFG.PREFEN, with FLASHTIM in step 2; 5 Dec 2026): off at reset and in Zephyr/SDK
+  (`0x801A`), so FLASHCFG at 180 MHz is now `0x803A`. Measured in the waveshare firmware (window 1, CAN echo path):
+  about 12 % less time per step, window 1 throughput +4 %. No problems seen in its test suite.
 - `src/clocks/pll.rs`: pure PLL math (no deps). Prefers P bypassed, then smallest P, then smallest N; Fref kept in
   100 kHz..20 MHz (LOCK dependable); skips P = 4 **and P = 2** (erratum PLL.1 says "divide by 4 mode", ambiguous
   since the post-divider is 2P). Host tests: `rustc --edition 2021 --test src/clocks/pll.rs -o /tmp/pll && /tmp/pll`.
