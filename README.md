@@ -1,5 +1,10 @@
 # lpc54616-hal
 
+[![crates.io](https://img.shields.io/crates/v/lpc54616-hal.svg)](https://crates.io/crates/lpc54616-hal)
+[![docs.rs](https://img.shields.io/docsrs/lpc54616-hal)](https://docs.rs/lpc54616-hal)
+[![downloads](https://img.shields.io/crates/d/lpc54616-hal.svg)](https://crates.io/crates/lpc54616-hal)
+[![license](https://img.shields.io/crates/l/lpc54616-hal.svg)](https://github.com/BogdanOlar/lpc54616-hal#license)
+
 Hardware abstraction layer for the NXP LPC54616 (Cortex-M4F, 180 MHz), built on
 [`lpc54616-pac`](https://github.com/BogdanOlar/lpc54616-pac).
 
