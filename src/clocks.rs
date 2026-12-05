@@ -1,7 +1,7 @@
 //! Clock configuration ([`ClockConfig`], applied by [`crate::init`]) and the frequencies it gives.
 //!
-//! The default leaves the boot state: main clock = FRO 12 MHz, AHB divider 1. For the Waveshare USB-CAN-FD-B
-//! (12 MHz crystal) at the LPC54616's maximum:
+//! The default leaves the boot state: main clock = FRO 12 MHz, AHB divider 1. From a 12 MHz crystal to the
+//! LPC54616's maximum:
 //!
 //! ```rust,ignore
 //! let mut config = lpc54616_hal::Config::default();

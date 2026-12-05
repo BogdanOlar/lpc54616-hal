@@ -58,7 +58,7 @@ Not decided yet: see "Open questions".
 | `examples/usb_loopback.rs` + `scripts/usb_loopback.py` | c0de:cafe vendor bulk loopback (0x01 -> 0x81, 0x82 always armed with a pattern; logs embassy-usb's bus events); host script: info, echo, usb15, prearmed, speed; `USB15=off/hold/skip` env at build time picks the workaround mode |
 | `examples/can_crosswire.rs` | CAN0 <-> CAN1 over the board's two ports wired together, both directions, TX events, no bus errors; ends "all passed" |
 | `src/eeprom.rs` | **read-only** EEPROM driver: `Eeprom::new(p.EEPROM)`, `read(offset, &mut [u8])`, `read_words(word, &mut [u32])`, `OutOfBounds` (see "EEPROM") |
-| `examples/eeprom_read.rs` | the whole EEPROM as words, as bytes at odd offsets, and after drop + rebuild, all equal; bounds; page 2's first 20 bytes; ends "all passed" |
+| `examples/eeprom_read.rs` | the whole EEPROM as words, as bytes at odd offsets, and after drop + rebuild, all equal; bounds; which pages hold data (not all 0x00/0xFF) and the first one's start, no board-specific layout (5 Dec 2026); ends "all passed" |
 
 Planned (efm32xg-hal style): `testsuite/` workspace member with `embedded-test` on-device tests
 (`~/Workspace/Projects/efm32xg-hal/testsuite` is the template).

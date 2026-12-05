@@ -1,7 +1,8 @@
-//! Reads the EEPROM through the read-only driver, at 180 MHz from the crystal (the adapter firmware's clock): the
-//! whole 16 KB as words, then again as bytes at odd offsets and lengths, then once more after dropping and rebuilding
-//! the driver; all three must agree. Checks out-of-bounds reads, logs the controller's timing registers and the
-//! first 20 bytes of page 2 (where the Waveshare USB-CAN-FD-B keeps its serial number). Ends with "all passed".
+//! Reads the EEPROM through the read-only driver, at 180 MHz from a 12 MHz crystal: the whole 16 KB as words, then
+//! again as bytes at odd offsets and lengths, then once more after dropping and rebuilding the driver; all three must
+//! agree. Checks out-of-bounds reads, logs the controller's timing registers, which pages hold data (not all 0x00 or
+//! all 0xFF) and the start of the first one. Whatever the EEPROM holds, even nothing, the checks pass. Ends with
+//! "all passed".
 //!
 //! Nothing here writes the EEPROM: the driver can't.
 //!
@@ -109,19 +110,26 @@ fn main() -> ! {
     }
     info!("same contents after drop + rebuild");
 
-    // Page 2's first 20 bytes, as stored, and with each word's bytes reversed.
-    let mut page2 = [0u8; 20];
-    ee.read(2 * eeprom::PAGE_SIZE, &mut page2).unwrap();
-    info!("page 2: {=[u8]:02x}", page2);
-    for word in page2.chunks_mut(4) {
-        word.reverse();
-    }
-    for c in page2.iter_mut() {
-        if !(0x20..0x7f).contains(c) {
-            *c = b'.';
+    // Pages holding data: not all 0x00 and not all 0xFF (an erased or never-programmed page reads one or the other).
+    const PAGE_WORDS: usize = eeprom::PAGE_SIZE / 4;
+    let mut used: u128 = 0;
+    for (page, w) in words.chunks(PAGE_WORDS).enumerate() {
+        if !w.iter().all(|w| *w == 0) && !w.iter().all(|w| *w == 0xFFFF_FFFF) {
+            used |= 1 << page;
         }
     }
-    info!("page 2, words reversed: {=[u8]:a}", page2);
+    info!(
+        "{} of {} pages hold data (bit n = page n): {=u128:#x}",
+        used.count_ones(),
+        eeprom::SIZE / eeprom::PAGE_SIZE,
+        used
+    );
+    if used != 0 {
+        let page = used.trailing_zeros() as usize;
+        let mut start = [0u8; 32];
+        ee.read(page * eeprom::PAGE_SIZE, &mut start).unwrap();
+        info!("page {}, first 32 bytes: {=[u8]:02x}", page, start);
+    }
 
     let blank = words.iter().filter(|w| **w == 0xFFFF_FFFF).count();
     info!("{} of {} words read 0xFFFFFFFF", blank, WORDS);

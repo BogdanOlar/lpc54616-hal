@@ -3,7 +3,7 @@
 //!
 //! `cargo run --release --example can_loopback`
 //!
-//! 180 MHz from the crystal, M_CAN clock 60 MHz (as the adapter firmware), 500 kbit/s nominal, 2 Mbit/s data phase.
+//! 180 MHz from the crystal, M_CAN clock 60 MHz, 500 kbit/s nominal, 2 Mbit/s data phase.
 //! Each instance sends classic and FD frames (standard and extended IDs, with and without bit rate switching) and
 //! checks each one comes back through RX FIFO 0 unchanged. Ends "all passed".
 

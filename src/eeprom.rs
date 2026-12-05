@@ -1,8 +1,8 @@
 //! EEPROM: **read-only** access to the 16 KB on-chip EEPROM (`0x4010_8000`, 128 pages of 128 bytes).
 //!
-//! The driver has no way to write, erase or program the EEPROM, on purpose: boards keep data there that can't be
-//! restored (the Waveshare USB-CAN-FD-B keeps its serial number in it), and a program command issued by mistake
-//! takes effect at once. It only sets up the controller's clock divider and read wait states, and never touches the
+//! The driver has no way to write, erase or program the EEPROM, on purpose: a board or product may keep data there
+//! that can't be restored (a serial number or calibration data, for example), and a program command issued by
+//! mistake takes effect at once. It only sets up the controller's clock divider and read wait states, and never touches the
 //! registers that start a program cycle (`CMD`, `AUTOPROG`) or the write timing (`WSTATE`). Use the PAC for writes,
 //! knowing the traps (the PAC's `eeprom` docs: the page that gets programmed is the one of the last AHB access).
 //!
