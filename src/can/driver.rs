@@ -1,7 +1,7 @@
 //! The CAN driver: [`Can`] and its parts, on top of `mcan`.
 
 use core::marker::PhantomData;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
 use embassy_hal_internal::Peri;
 use mcan::bus::{CanConfigurable, DynAux as _};
@@ -476,6 +476,7 @@ const RF0N: u32 = 1 << 0;
 const RF0L: u32 = 1 << 3;
 const TC: u32 = 1 << 9;
 const TCF: u32 = 1 << 10;
+const TFE: u32 = 1 << 11;
 const TEFN: u32 = 1 << 12;
 const TEFL: u32 = 1 << 15;
 const EP: u32 = 1 << 23;
@@ -484,10 +485,10 @@ const BO: u32 = 1 << 25;
 const PEA: u32 = 1 << 27;
 const PED: u32 = 1 << 28;
 const _: () = {
-    let ir = regs::Ir(RF0N | RF0L | TC | TCF | TEFN | TEFL | EP | EW | BO | PEA | PED);
-    core::assert!(ir.rf0n() && ir.rf0l() && ir.tc() && ir.tcf() && ir.tefn() && ir.tefl());
+    let ir = regs::Ir(RF0N | RF0L | TC | TCF | TFE | TEFN | TEFL | EP | EW | BO | PEA | PED);
+    core::assert!(ir.rf0n() && ir.rf0l() && ir.tc() && ir.tcf() && ir.tfe() && ir.tefn() && ir.tefl());
     core::assert!(ir.ep() && ir.ew() && ir.bo() && ir.pea() && ir.ped());
-    core::assert!(ir.0.count_ones() == 11);
+    core::assert!(ir.0.count_ones() == 12);
 };
 
 /// Error and status flags: recorded in `State::errors`.
@@ -496,12 +497,19 @@ const ERROR_FLAGS: u32 = RF0L | TEFL | EP | EW | BO | PEA | PED;
 const PSR_FLAGS: u32 = EP | EW | BO | PEA | PED;
 /// Interrupts the async driver enables.
 #[cfg(feature = "embassy")]
-const ASYNC_INTERRUPTS: u32 = RF0N | TC | TCF | TEFN | ERROR_FLAGS;
+const ASYNC_INTERRUPTS: u32 = RF0N | TC | TCF | TFE | TEFN | ERROR_FLAGS;
 
 /// Per-instance state shared with the interrupt handler.
 pub(crate) struct State {
     /// Errors since the last `take_errors` (`ERR_*` and protocol error bits).
     errors: AtomicU32,
+    /// Transmit queue buffers holding a frame written with a marker whose outcome isn't settled yet (bit i = buffer
+    /// i): set after the frame is requested, cleared once it was sent or its "unsent" was reported.
+    marked: AtomicU32,
+    /// The marker of the frame in each transmit buffer (valid where `marked` is set).
+    markers: [AtomicU8; 32],
+    #[cfg(feature = "embassy")]
+    unsent_waker: embassy_sync::waitqueue::AtomicWaker,
     #[cfg(feature = "embassy")]
     rx_waker: embassy_sync::waitqueue::AtomicWaker,
     #[cfg(feature = "embassy")]
@@ -516,6 +524,10 @@ impl State {
     pub(crate) const fn new() -> Self {
         Self {
             errors: AtomicU32::new(0),
+            marked: AtomicU32::new(0),
+            markers: [const { AtomicU8::new(0) }; 32],
+            #[cfg(feature = "embassy")]
+            unsent_waker: embassy_sync::waitqueue::AtomicWaker::new(),
             #[cfg(feature = "embassy")]
             rx_waker: embassy_sync::waitqueue::AtomicWaker::new(),
             #[cfg(feature = "embassy")]
@@ -545,6 +557,46 @@ fn read_psr<T: Instance>() -> regs::Psr {
         T::state().errors.fetch_or(errors, Ordering::Relaxed);
     }
     psr
+}
+
+
+/// The marker of a marked frame that left the transmit queue unsent (cancelled: one-shot attempt failed, or
+/// [`CanTx::cancel_all`]), and forgets it. Marked frames that were sent are forgotten on the way (their transmit
+/// events report them).
+///
+/// Cheap when nothing new finished: one register read (TXBRP). There's no interrupt to wait for instead: a one-shot
+/// attempt that fails sets TXBCF but not IR.TCF (seen on the board), and one that loses arbitration raises no
+/// interrupt of its own.
+fn take_unsent<T: Instance>() -> Option<u8> {
+    let state = T::state();
+    let marked = state.marked.load(Ordering::Acquire);
+    if marked == 0 {
+        return None;
+    }
+    let regs = T::regs();
+    // Finished = no longer pending. Sent: TXBTO. Cancelled without being sent: TXBCF and not TXBTO.
+    let finished = marked & !regs.txbrp().read().0;
+    if finished == 0 {
+        return None;
+    }
+    let sent_flags = regs.txbto().read().0;
+    let sent = finished & sent_flags;
+    if sent != 0 {
+        state.marked.fetch_and(!sent, Ordering::AcqRel);
+    }
+    let unsent = finished & !sent_flags;
+    if unsent == 0 {
+        return None;
+    }
+    let unsent = unsent & regs.txbcf().read().0;
+    if unsent == 0 {
+        return None;
+    }
+    // In no particular order: after cancellations the put index no longer tells which buffer was written first (seen
+    // on the board).
+    let index = unsent.trailing_zeros() as usize;
+    state.marked.fetch_and(!(1 << index), Ordering::AcqRel);
+    Some(state.markers[index].load(Ordering::Relaxed))
 }
 
 /// Clears the interrupt flags in `mask` that are set, records the errors among them, and returns them. Called by the
@@ -593,6 +645,13 @@ impl<T: Instance> crate::interrupt::typelevel::Handler<T::Interrupt0> for Interr
         }
         if flags & (TC | TCF) != 0 {
             state.tx_waker.wake();
+        }
+        // A frame may have left the queue unsent: after `cancel_all` (TCF); a failed one-shot attempt raises no TCF
+        // (seen on the board), but an error (PEA/PED) or the queue running empty (TFE) follows it, and so does the
+        // next marked frame's transmit event (TEFN, whose waker `read_outcome` also registers). Not on TC: that
+        // would wake the reader a second time for every frame sent.
+        if flags & (TCF | TFE | PEA | PED) != 0 {
+            state.unsent_waker.wake();
         }
         if flags & TEFN != 0 {
             state.tx_event_waker.wake();
@@ -692,6 +751,7 @@ fn new_inner<'d, T: Instance, C: Capacities>(
     let mut deps = Dependencies::new(instance, tx, rx, config.can_clock_hz, &*ram);
     deps.set_timing_clock(timing_clock_hz);
     T::state().errors.store(0, Ordering::Relaxed);
+    T::state().marked.store(0, Ordering::Relaxed);
 
     // CCCR.INIT = CCE = 1 from here on.
     let nominal = config.nominal.to_mcan(timing_clock_hz);
@@ -886,13 +946,43 @@ impl<T: Instance, M: Mode, C: Capacities> CanTx<'_, '_, T, M, C> {
         let message = frame
             .tx_message::<C::TxMessage>(marker)
             .map_err(|_| WriteError::TooLong)?;
+        // The buffer `transmit_queued` will use (it reads the same put index; only this part writes).
+        let q = T::regs().txfqs().read();
+        if q.tfqf() {
+            return Err(WriteError::Full);
+        }
+        let index = q.tfqpi() as usize;
+        let state = T::state();
+        // The buffer's previous frame is no longer tracked (if it left unsent and nobody read that, the report is
+        // lost: see `CanTxEvents::try_read_outcome`).
+        state.marked.fetch_and(!(1 << index), Ordering::AcqRel);
+        if let Some(m) = marker {
+            state.markers[index].store(m, Ordering::Relaxed);
+        }
         self.tx.transmit_queued(message).map_err(|e| match e {
             nb::Error::WouldBlock => WriteError::Full,
             nb::Error::Other(mcan::tx_buffers::Error::FdDisabled) => WriteError::FdDisabled,
             nb::Error::Other(mcan::tx_buffers::Error::BitRateSwitchingDisabled) => WriteError::BitRateSwitchingDisabled,
             // Only for dedicated buffers.
             nb::Error::Other(mcan::tx_buffers::Error::OutOfBounds) => WriteError::Full,
-        })
+        })?;
+        // After the request: it reset the buffer's TXBTO/TXBCF, so `take_unsent` sees this frame's flags.
+        if marker.is_some() {
+            state.marked.fetch_or(1 << index, Ordering::Release);
+        }
+        Ok(())
+    }
+
+    /// Requests cancellation of every frame in the transmit queue. A frame being sent finishes its attempt first
+    /// (and counts as sent if it succeeds); the others leave the queue unsent, and those written with a marker are
+    /// reported as [`TxOutcome::Unsent`]. Doesn't wait. While the node is bus-off, nothing is being sent: all of them
+    /// are cancelled at once.
+    pub fn cancel_all(&mut self) {
+        let regs = T::regs();
+        let pending = regs.txbrp().read().0;
+        if pending != 0 {
+            regs.txbcr().write_value(regs::Txbcr(pending));
+        }
     }
 
     /// Queues `frame` for sending, or returns [`WriteError::Full`] at once.
@@ -1010,6 +1100,34 @@ impl<T: Instance, M: Mode> CanTxEvents<'_, '_, T, M> {
     pub fn try_read(&mut self) -> Option<TxEvent> {
         self.fifo.pop().map(|e| TxEvent::from_mcan(&e))
     }
+
+    /// What became of a frame written with a marker, if anything new: a frame that left the queue unsent, else the
+    /// oldest transmit event. Unsent frames are reported before transmit events and in no particular order (after
+    /// [`CanTx::cancel_all`], a frame that was being sent also leaves after those behind it): match outcomes to
+    /// frames by marker, not by order.
+    ///
+    /// Read these before the transmit queue has gone round once more (as many writes as `C::TxBuffers`): an unsent
+    /// frame whose buffer takes a new frame first is no longer reported.
+    pub fn try_read_outcome(&mut self) -> Option<TxOutcome> {
+        if let Some(marker) = take_unsent::<T>() {
+            return Some(TxOutcome::Unsent { marker });
+        }
+        self.try_read().map(TxOutcome::Sent)
+    }
+}
+
+/// What became of a frame written with a marker ([`CanTxEvents::try_read_outcome`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum TxOutcome {
+    /// Sent and acknowledged.
+    Sent(TxEvent),
+    /// Left the queue without being sent: its one attempt failed in one-shot mode
+    /// ([`Config::automatic_retransmission`] off), or it was cancelled ([`CanTx::cancel_all`]).
+    Unsent {
+        /// The frame's marker.
+        marker: u8,
+    },
 }
 
 #[cfg(feature = "embassy")]
@@ -1020,6 +1138,20 @@ impl<T: Instance> CanTxEvents<'_, '_, T, crate::Async> {
             T::state().tx_event_waker.register(cx.waker());
             match self.try_read() {
                 Some(e) => core::task::Poll::Ready(e),
+                None => core::task::Poll::Pending,
+            }
+        })
+        .await
+    }
+
+    /// [`Self::try_read_outcome`], waiting for one. Cancel-safe.
+    pub async fn read_outcome(&mut self) -> TxOutcome {
+        core::future::poll_fn(|cx| {
+            let state = T::state();
+            state.tx_event_waker.register(cx.waker());
+            state.unsent_waker.register(cx.waker());
+            match self.try_read_outcome() {
+                Some(o) => core::task::Poll::Ready(o),
                 None => core::task::Poll::Pending,
             }
         })

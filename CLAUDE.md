@@ -50,7 +50,7 @@ Not decided yet: see "Open questions".
 | `src/lib.rs` `Mode` | `Blocking`/`Async` markers (embassy-nxp's), sealed `Mode` trait |
 | `src/can.rs` | CAN: `Dependencies<'d, T>` (implements `mcan_core::Dependencies`; `mcan` is re-exported as `can::mcan`), sealed `Instance` (= `mcan_core::CanId` on `peripherals::CAN0/1`), `TxPin`/`RxPin`, `impl_can!`/`impl_can_pin!` (invoked in `chip.rs`) |
 | `examples/can_loopback.rs` | both instances in internal loopback (TEST.LBCK + CCCR.MON: nothing on the bus), classic + FD + BRS frames; ends "all passed" |
-| `examples/can_async.rs` | the driver: blocking internal loopback, async 48-frame bursts both ways with TX events, ACK errors to error passive against a bus-monitoring node, drop + rebuild, refused timings, prescaler timings with non-integer bit rates, one-shot; needs `defmt,embassy,time-driver-ctimer4`; ends "all passed" (board, 5 Dec 2026) |
+| `examples/can_async.rs` | the driver: blocking internal loopback, async 48-frame bursts both ways with TX events, ACK errors to error passive against a bus-monitoring node, drop + rebuild, refused timings, prescaler timings with non-integer bit rates, one-shot, cancellation, bus-off and recovery; needs `defmt,embassy,time-driver-ctimer4`; ends "all passed" (board, 5 Dec 2026) |
 | `src/usb.rs`, `src/usb/driver.rs`, `src/usb/ram.rs`, `src/usb/pll.rs` | USB1 HS device (`embassy` only): `Driver::new(p.USB1, p.USBHSH, Irqs, usb::Config)` implements `embassy_usb_driver::Driver`; PHY/PLL bring-up, 48 MHz source (`usb::check_clocks`), USB RAM layout, errata (see "USB") |
 | `examples/usb_loopback.rs` + `scripts/usb_loopback.py` | c0de:cafe vendor bulk loopback (0x01 -> 0x81, 0x82 always armed with a pattern; logs embassy-usb's bus events); host script: info, echo, usb15, prearmed, speed; `USB15=off/hold/skip` env at build time picks the workaround mode |
 | `examples/can_crosswire.rs` | CAN0 <-> CAN1 over the board's two ports wired together, both directions, TX events, no bus errors; ends "all passed" |
@@ -320,11 +320,23 @@ FDCAN, `mcan` inside. Choices:
   exactly the prescalers given; CANnCLKDIV keeps the real clock. Direct `mcan` users of `Dependencies` are unaffected.
 - **One-shot:** `Config.automatic_retransmission` (default `true`; `false` = CCCR.DAR). In DAR mode a successful
   frame's TX event has event type "transmission in spite of cancellation" (the driver doesn't look at it); a failed
-  frame leaves the queue with no event (TXBCF set, TXBTO not; not exposed yet).
+  frame leaves the queue with no event (TXBCF set, TXBTO not) and **raises no TCF** (seen on the board).
+- **Outcomes of marked frames** (5 Dec 2026, for the firmware's dropped-frame reports): `CanTxEvents::read_outcome`
+  / `try_read_outcome` give `TxOutcome::Sent(TxEvent)` or `TxOutcome::Unsent { marker }` (cancelled, or failed in
+  one-shot mode); `CanTx::cancel_all` (TXBCR = TXBRP). `State.marked` has a bit per queue buffer holding a marked
+  frame without a known outcome, `State.markers` its marker (set in `try_write_inner` at the put index).
+  `take_unsent` (every poll): returns at once if nothing is marked; finished = marked & !TXBRP; TXBTO bits are sent
+  (their TX events come through the FIFO); TXBCF without TXBTO is unsent. Woken through `unsent_waker` on TCF, TFE,
+  PEA, PED; not on TC (that was a second wake per frame), since `read_outcome` also registers the TX event waker.
+  Seen on the board: unsent frames don't come back in age order after a `cancel_all` (the put index no longer tells
+  which buffer is older), so they're reported "in no particular order"; a frame being retransmitted finishes its
+  current attempt after `cancel_all`; in bus-off `cancel_all` takes effect at once; recovery after `recover()` took
+  2847 us at 500 kbit/s (129 x 11 bits).
 - **Board test (5 Dec 2026), `can_async` steps 5-7:** refused timings (seg2 1, data BRP 3 with TDC, BRP 0); a
   timing with non-integer bit rates (7 x 17 tq, 3 x 13 tq): NBTP `0x06060B03`, DBTP `0x00020731` on both, burst
-  passes; one-shot against a monitor: TEC 8 (one attempt), no TX event, not sent again; one-shot burst: all 48 TX
-  events.
+  passes; one-shot against a monitor: TEC 8 (one attempt), no TX event, not sent again, `Unsent` reported; one-shot
+  burst: all 48 TX events. Steps 8-9: `cancel_all` while 3 frames are retransmitted gives each `Unsent` once;
+  bus-off (CAN1 at a different bit rate), `cancel_all` in bus-off gives both `Unsent`, recovery, then a burst.
 - `split(&mut self)` -> `Parts` (borrowed, two lifetimes: `CanTx<'a, 'd, …>`), so the M_CAN can't be clock-gated
   while a part lives. Reconfigure = drop + `Can::new` again with `reborrow()`ed singletons. Drop disables the NVIC line
   before `Dependencies` gates the clock.

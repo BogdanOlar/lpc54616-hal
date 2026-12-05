@@ -14,8 +14,11 @@
 //! 5. bit timings outside the limits are refused (`ConfigError::BitTiming`);
 //! 6. a timing whose bit rates aren't whole numbers (prescaler 7 x 17 tq = 504.2 kbit/s, data 3 x 13 tq =
 //!    1.538 Mbit/s): the registers hold exactly the prescalers and segments given, and a burst gets through;
-//! 7. one-shot (`automatic_retransmission = false`): against a monitoring CAN1, one attempt (TEC 8, no transmit
-//!    event, nothing sent again); then with CAN1 back in normal mode, a burst with every transmit event.
+//! 7. one-shot (`automatic_retransmission = false`): against a monitoring CAN1, one attempt (TEC 8, outcome
+//!    "unsent", nothing sent again); then with CAN1 back in normal mode, a burst with every transmit event;
+//! 8. `cancel_all` while three frames are being retransmitted (nobody acknowledges): all three "unsent", once each;
+//! 9. bus-off (CAN1 at 250 kbit/s answers with error flags), frames cancelled during bus-off, recovery (129 x 11
+//!    recessive bits), then a burst; the cancelled frames never went out.
 //!
 //! Ends "all passed".
 
@@ -30,7 +33,7 @@ use embassy_futures::join::join3;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use lpc54616_hal::can::{
     self, BitTiming, BusState, Can, Config, ConfigError, DataPhase, ExtendedId, Frame, MessageRam, OperatingMode,
-    ProtocolError, StandardId, Tdc,
+    ProtocolError, StandardId, Tdc, TxOutcome,
 };
 use lpc54616_hal::clocks::{ClkIn, ClockConfig, PllSource};
 use lpc54616_hal::{Async, bind_interrupts, pac, peripherals};
@@ -295,7 +298,12 @@ async fn main(_spawner: Spawner) {
     info!("7. one-shot, unacknowledged: counters {}, errors {}", counters, errors);
     assert!(counters.tx == 8, "7. TEC: one attempt");
     assert!(errors.nominal_phase().contains(ProtocolError::Ack), "7. no acknowledge error");
-    assert!(can0.try_read_tx_event().is_none(), "7. TX event for a failed frame");
+    {
+        let mut events = can0.split().tx_events;
+        let o = events.try_read_outcome();
+        assert!(o == Some(TxOutcome::Unsent { marker: 7 }), "7. outcome {}", o);
+        assert!(events.try_read_outcome().is_none(), "7. second outcome");
+    }
     drop(can1);
     let mut can1 = Can::new(
         p.CAN1.reborrow(),
@@ -309,6 +317,141 @@ async fn main(_spawner: Spawner) {
     Timer::after_millis(1).await;
     assert!(can1.try_read().is_none(), "7. the failed frame was sent again");
     burst("7. one-shot CAN0 -> CAN1", &mut can0, &mut can1).await;
+    drop(can0);
+    drop(can1);
+
+    // 8. Cancelling frames that are being retransmitted (nobody acknowledges).
+    let mut can0 = Can::new(
+        p.CAN0.reborrow(),
+        p.PIO1_2.reborrow(),
+        p.PIO1_3.reborrow(),
+        Irqs,
+        &mut *ram0,
+        can_config(OperatingMode::Normal),
+    )
+    .unwrap();
+    let can1 = Can::new(
+        p.CAN1.reborrow(),
+        p.PIO0_1.reborrow(),
+        p.PIO0_0.reborrow(),
+        Irqs,
+        &mut *ram1,
+        can_config(OperatingMode::BusMonitoring),
+    )
+    .unwrap();
+    Timer::after_millis(1).await;
+    {
+        let can::Parts {
+            mut tx,
+            tx_events: mut events,
+            ..
+        } = can0.split();
+        for m in 10..13 {
+            tx.write_marked(&frame(m as usize), m).await.unwrap();
+        }
+        Timer::after_millis(2).await;
+        assert!(events.try_read_outcome().is_none(), "8. outcome before cancelling");
+        tx.cancel_all();
+        // Frame 10 is being sent: it ends its attempt (failing) after 11 and 12 are already out of the queue.
+        let mut seen = [false; 3];
+        for _ in 10..13 {
+            let o = with_timeout(Duration::from_millis(10), events.read_outcome()).await.ok();
+            info!("8. outcome {}", o);
+            let Some(TxOutcome::Unsent { marker: m @ 10..13 }) = o else {
+                panic!("8. outcome {}", o);
+            };
+            assert!(!seen[m as usize - 10], "8. reported twice");
+            seen[m as usize - 10] = true;
+        }
+        assert!(events.try_read_outcome().is_none(), "8. extra outcome");
+    }
+    info!(
+        "8. cancelled while retransmitting: ok (counters {})",
+        can0.properties().error_counters()
+    );
+    drop(can0);
+    drop(can1);
+
+    // 9. Bus-off: CAN1 at 250 kbit/s answers CAN0's 500 kbit/s frames with error flags. Frames queued during bus-off
+    // are cancelled at once; then recovery.
+    let mut can0 = Can::new(
+        p.CAN0.reborrow(),
+        p.PIO1_2.reborrow(),
+        p.PIO1_3.reborrow(),
+        Irqs,
+        &mut *ram0,
+        can_config(OperatingMode::Normal),
+    )
+    .unwrap();
+    let mut slow = Config::new(60_000_000, BitTiming::new(12, 15, 4, 4));
+    slow.mode = OperatingMode::Normal;
+    let can1 = Can::new(
+        p.CAN1.reborrow(),
+        p.PIO0_1.reborrow(),
+        p.PIO0_0.reborrow(),
+        Irqs,
+        &mut *ram1,
+        slow,
+    )
+    .unwrap();
+    Timer::after_millis(1).await;
+    {
+        let can::Parts {
+            mut tx,
+            tx_events: mut events,
+            properties: mut props,
+            ..
+        } = can0.split();
+        tx.write_marked(&frame(1), 20).await.unwrap();
+        let t0 = Instant::now();
+        while props.bus_state() != BusState::BusOff {
+            if with_timeout(Duration::from_millis(200), props.wait_errors()).await.is_err() {
+                panic!(
+                    "9. no bus-off (state {}, counters {})",
+                    props.bus_state(),
+                    props.error_counters()
+                );
+            }
+        }
+        info!("9. bus-off after {} us", t0.elapsed().as_micros());
+        tx.write_marked(&frame(2), 21).await.unwrap();
+        tx.cancel_all();
+        let mut seen = [false; 2];
+        for _ in 20..22 {
+            let o = with_timeout(Duration::from_millis(10), events.read_outcome()).await.ok();
+            let Some(TxOutcome::Unsent { marker: m @ 20..22 }) = o else {
+                panic!("9. outcome {}", o);
+            };
+            assert!(!seen[m as usize - 20], "9. reported twice");
+            seen[m as usize - 20] = true;
+        }
+        drop(can1);
+        props.recover();
+        let t0 = Instant::now();
+        while props.bus_state() != BusState::ErrorActive {
+            if with_timeout(Duration::from_millis(100), props.wait_errors()).await.is_err() {
+                panic!("9. no recovery (state {})", props.bus_state());
+            }
+        }
+        info!(
+            "9. recovered after {} us, counters {}",
+            t0.elapsed().as_micros(),
+            props.error_counters()
+        );
+    }
+    let mut can1 = Can::new(
+        p.CAN1.reborrow(),
+        p.PIO0_1.reborrow(),
+        p.PIO0_0.reborrow(),
+        Irqs,
+        &mut *ram1,
+        can_config(OperatingMode::Normal),
+    )
+    .unwrap();
+    Timer::after_millis(1).await;
+    assert!(can1.try_read().is_none(), "9. a cancelled frame was sent");
+    let _ = can0.properties().take_errors();
+    burst("9. after recovery CAN0 -> CAN1", &mut can0, &mut can1).await;
 
     info!("can_async: all passed");
     loop {
