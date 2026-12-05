@@ -38,6 +38,7 @@ bind_interrupts!(struct Irqs {
 
 const CLOCKS: ClockConfig = ClockConfig::pll(PllSource::ClkIn(ClkIn::Crystal(12_000_000)), 180_000_000);
 const _: () = core::assert!(CLOCKS.validate().is_ok());
+const _: () = core::assert!(usb::check_clocks(&CLOCKS, usb::ClockSelect::Auto).is_ok());
 
 const USB15: Usb15Workaround = match option_env!("USB15") {
     Some(s) if const_str_eq(s, "off") => Usb15Workaround::Off,

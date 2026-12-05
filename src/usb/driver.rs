@@ -471,7 +471,7 @@ impl<'d, T: Instance> Driver<'d, T> {
         let s = T::state();
 
         T::Interrupt::disable();
-        power_up();
+        power_up(config.clock_source);
 
         s.clear_endpoints();
         s.events.store(0, Relaxed);

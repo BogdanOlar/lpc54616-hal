@@ -51,7 +51,7 @@ Not decided yet: see "Open questions".
 | `src/can.rs` | CAN: `Dependencies<'d, T>` (implements `mcan_core::Dependencies`; `mcan` is re-exported as `can::mcan`), sealed `Instance` (= `mcan_core::CanId` on `peripherals::CAN0/1`), `TxPin`/`RxPin`, `impl_can!`/`impl_can_pin!` (invoked in `chip.rs`) |
 | `examples/can_loopback.rs` | both instances in internal loopback (TEST.LBCK + CCCR.MON: nothing on the bus), classic + FD + BRS frames; ends "all passed" |
 | `examples/can_async.rs` | the driver: blocking internal loopback, async 48-frame bursts both ways with TX events, ACK errors to error passive against a bus-monitoring node, drop + rebuild; needs `defmt,embassy,time-driver-ctimer4`; ends "all passed" (board, 4 Dec 2026) |
-| `src/usb.rs`, `src/usb/driver.rs`, `src/usb/ram.rs` | USB1 HS device (`embassy` only): `Driver::new(p.USB1, p.USBHSH, Irqs, usb::Config)` implements `embassy_usb_driver::Driver`; PHY/PLL bring-up, USB RAM layout, errata (see "USB") |
+| `src/usb.rs`, `src/usb/driver.rs`, `src/usb/ram.rs`, `src/usb/pll.rs` | USB1 HS device (`embassy` only): `Driver::new(p.USB1, p.USBHSH, Irqs, usb::Config)` implements `embassy_usb_driver::Driver`; PHY/PLL bring-up, 48 MHz source (`usb::check_clocks`), USB RAM layout, errata (see "USB") |
 | `examples/usb_loopback.rs` + `scripts/usb_loopback.py` | c0de:cafe vendor bulk loopback (0x01 -> 0x81, 0x82 always armed with a pattern; logs embassy-usb's bus events); host script: info, echo, usb15, prearmed, speed; `USB15=off/hold/skip` env at build time picks the workaround mode |
 | `examples/can_crosswire.rs` | CAN0 <-> CAN1 over the board's two ports wired together, both directions, TX events, no bus errors; ends "all passed" |
 | `src/eeprom.rs` | **read-only** EEPROM driver: `Eeprom::new(p.EEPROM)`, `read(offset, &mut [u8])`, `read_words(word, &mut [u32])`, `OutOfBounds` (see "EEPROM") |
@@ -321,9 +321,22 @@ async-only (above); **single buffering** (embassy-usb-driver 0.2.2 on crates.io 
 the layout leaves room); USB.15 handled in the driver, mode in `usb::Config.usb15`; **high-speed descriptors only**
 (embassy-usb 0.6 has no other-speed config; the driver logs the speed at each bus reset); test IDs **c0de:cafe**
 (udev rule `/etc/udev/rules.d/71-embassy-testusb.rules`, pyusb in `~/Workspace/Projects/waveshare-usb-can-fd-linux/.venv`).
-- **Bring-up** (`power_up`, Zephyr board.c + SDK `CLOCK_EnableUsbhs0DeviceClock`): asserts clk_in = 12 MHz crystal and
+- **Any crystal (user, 5 Dec 2026: a HAL must not bake in the board's 12 MHz).** `usb::Config.clock_source:
+  ClockSelect::{Auto (default), UsbPll, SystemPll}` (user: users can force one); `usb::check_clocks(&ClockConfig,
+  ClockSelect)` (`const fn`) / `power_up` pick the 48 MHz source. Auto: (1) the **USB PLL** from clk_in if
+  `src/usb/pll.rs` finds an exact setting (only Fcco = 192 MHz, 2P = 4, works: M * Fin / N = 192 MHz, N <= 4,
+  M <= 256; largest N with Fref >= 1 MHz, which gives the SDK's N 4 / M 64 for 12 MHz; 16/24/8/19.2/9 MHz work,
+  **10/20/25 MHz don't**); (2) else the **system PLL output / div** if it is a multiple of 48 MHz and runs from clk_in
+  (UM10912 lists pll_clk as a USB1 PHY clock; **not tested on hardware**). **In practice only 144 MHz (/ 3):** 96 MHz
+  needs system PLL P = 2, which `clocks/pll.rs` skips for erratum PLL.1 (`ClockError::PllNoExactSetting`). Errors
+  `SystemClockTooLow`, `NoClkIn` (FRO can't clock USB1), `UsbPllNo48MHz`, `SystemPllNot48MHzMultiple`, `No48MHz`,
+  `Clocks(_)`; the rules are compile-time asserts in `usb.rs`. Host tests:
+  `rustc --edition 2021 --test src/usb/pll.rs -o /tmp/usb_pll && /tmp/usb_pll`. Board (5 Dec 2026, 12 MHz, Auto):
+  logs `48 MHz from UsbPll`, USBPLLCTRL `0xD3F` as before, USB1CLKSEL (`0x4000_02AC`; **UM10912 table 156's heading
+  says 0x2A8, a typo: that's USB0CLKSEL**) = 2, `usb_loopback.py` info + echo pass.
+- **Bring-up** (`power_up`, Zephyr board.c + SDK `CLOCK_EnableUsbhs0DeviceClock`): checks the clocks (above) and
   AHB >= 90 MHz (data sheet; UM says 60); VD3, VD5 (`vd_ok_load(4)`), USB RAM power, PHY (PDRUNCFG1), USBHSH clock on
-  for PORTMODE.DEV_ENABLE then off, USB PLL M 64 / N 4 / P 2 = 48 MHz (USBPLLCTRL `0xD3F`), **USB1CLKSEL before
+  for PORTMODE.DEV_ENABLE then off, USB PLL (12 MHz: M 64 / N 4 / P 2 = 48 MHz, USBPLLCTRL `0xD3F`), **USB1CLKSEL before
   USB1CLKDIV** (trap: the divider's REQFLAG stays 1 without an input clock, and USB1CLKSEL is "none" at reset), USB1D +
   USB1RAM clocks, USB1D reset pulse, USB RAM zeroed. DEVCMDSTAT = DEV_EN + FORCE_NEEDCLK, LPM_SUP off. INFO reads 2.0.
 - **USB RAM** (`ram.rs`, driver-owned, keep it out of `memory.x`): list at 0x000 (EPLISTSTART), SETUP 0x080, EP0 OUT
