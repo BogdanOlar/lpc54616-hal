@@ -87,8 +87,8 @@ use crate::gpio::{AfConfig, AnyPin, Pin, SealedPin as _};
 use crate::pac::iocon::vals::Func;
 use crate::{clocks, pac};
 
-/// Highest M_CAN clock this driver accepts. UM10912 and the data sheet give no limit; NXP's SDK and the Zephyr board
-/// code stay at or below 80 MHz (CiA 1301 recommends 20, 40 or 80 MHz for CAN FD).
+/// Highest M_CAN clock this driver accepts. UM10912 and the data sheet give no limit; NXP's SDK stays at or below
+/// 80 MHz (CiA 1301 recommends 20, 40 or 80 MHz for CAN FD).
 pub const MAX_CAN_CLOCK_HZ: u32 = 80_000_000;
 
 /// What `mcan` needs from the chip, for one CAN instance: its clocks, pins and message RAM base, held for as long as
@@ -195,8 +195,8 @@ pub(crate) trait SealedInstance {
             0 => pac::SYSCON.can0clkdiv(),
             _ => pac::SYSCON.can1clkdiv(),
         };
-        // One write with HALT = 0, as the SDK's CLOCK_SetClkDiv(…, reset = false) that Zephyr's board code uses on
-        // this chip. REQFLAG stays set until the divider has switched.
+        // One write with HALT = 0, as the SDK's CLOCK_SetClkDiv(…, reset = false). REQFLAG stays set until the
+        // divider has switched.
         reg.write(|w| w.set_div((div - 1) as u8));
         while reg.read().reqflag() {}
     }

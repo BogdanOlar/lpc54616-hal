@@ -4,8 +4,8 @@
 
 use lpc54616_hal::gpio::{Level, Output};
 
-/// The PWR LED (red). The board's LEDs are a matrix with other GPIOs (Zephyr repo, `usb_can_fd_b.dts`): PIO1_12 high
-/// with the other LED lines driven low (as the stock firmware does) lights PWR, so those are driven low and kept so.
+/// The PWR LED (red). The board's LEDs are a matrix with other GPIOs: PIO1_12 high with the other LED lines driven
+/// low lights PWR, so those are driven low and kept so.
 pub struct PwrLed {
     led: Output<'static>,
     _aux: [Output<'static>; 9],

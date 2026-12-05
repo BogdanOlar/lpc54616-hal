@@ -291,8 +291,8 @@ fn delay_us(us: u32) {
     cortex_m::asm::delay(us * (clocks::ahb_clk() / 1_000_000));
 }
 
-/// Powers and clocks USB1: Zephyr's board code for this board, which calls the SDK's
-/// `CLOCK_EnableUsbhs0DeviceClock(kCLOCK_UsbSrcUsbPll, 0)`, written out with the PAC.
+/// Powers and clocks USB1: the SDK's `CLOCK_EnableUsbhs0DeviceClock(kCLOCK_UsbSrcUsbPll, 0)` and the power-up steps
+/// before it, written out with the PAC.
 fn power_up(select: ClockSelect) {
     let sys = pac::SYSCON;
     let power = pac::POWER;

@@ -114,7 +114,7 @@ pub(crate) unsafe fn copy_from(addr: usize, buf: &mut [u8]) {
     unsafe { ptr::copy_nonoverlapping(addr as *const u8, buf.as_mut_ptr(), buf.len()) };
 }
 
-/// Zeroes the whole USB RAM (as Zephyr's board code and the SDK do before use).
+/// Zeroes the whole USB RAM, before the controller uses it.
 pub(crate) fn zero() {
     for i in 0..SIZE / 4 {
         // SAFETY: inside the USB RAM, aligned; called before the controller is enabled.

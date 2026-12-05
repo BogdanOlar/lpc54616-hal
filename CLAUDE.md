@@ -106,9 +106,9 @@ Planned (efm32xg-hal style): `testsuite/` workspace member with `embedded-test` 
   its register reset value 0x18B and the board agree: **SRAM0 + SRAM1 = 96 KB usable with no setup**; only SRAM2/3
   need enabling. Zephyr does that in `soc_reset_hook()` (its `__pre_init`; upstream commit `963f948286a`) as a
   naked asm store to AHBCLKCTRLSET0 before tail-calling the SDK's `SystemInit()` (which sets the same bits, at
-  `system_LPC54616.c:279`); the stock firmware writes `0x38` there first thing too. **Trap:** if the stack is in
-  SRAM2/3, `__pre_init` itself must not touch the stack (cortex-m-rt calls it after `set-sp`), so it has to be a
-  `#[unsafe(naked)]` function, as in Zephyr. Only one `__pre_init` can exist.
+  `system_LPC54616.c:279`). **Trap:** if the stack is in SRAM2/3, `__pre_init` itself must not touch the stack
+  (cortex-m-rt calls it after `set-sp`), so it has to be a `#[unsafe(naked)]` function, as in Zephyr. Only one
+  `__pre_init` can exist.
 - **Decided (user, 3 Dec 2026):** `memory.x` uses 96 KB (SRAM0+1) by default; feature **`sram-all`** (implies `rt`)
   adds `src/sram.rs`, a naked `__pre_init` (`movw/movt r0, 0x4000_0220; movs r1, #0x38; str; bx lr`) so a `memory.x`
   can use 160 KB. `lpc54616-boot.x` asserts `RAM end <= 0x20018000 || __pre_init != DefaultPreInit`, so a 160 KB

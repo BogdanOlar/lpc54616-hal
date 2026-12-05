@@ -9,7 +9,7 @@
 //! let p = lpc54616_hal::init(config);
 //! ```
 //!
-//! What `init` does, in this order (the NXP SDK's sequence, as in Zephyr's `clock_init()` for this board):
+//! What `init` does, in this order (the NXP SDK's sequence):
 //! 1. FRO 12 MHz on, main clock = FRO 12 MHz, so that everything below happens at 12 MHz or less.
 //! 2. Core voltages (the undocumented POWER block, SDK `POWER_SetVoltageForFreq`) and flash wait states (SYSCON
 //!    FLASHCFG) for the new system clock. Both are safe at 12 MHz whatever they are set to, so the same order works
