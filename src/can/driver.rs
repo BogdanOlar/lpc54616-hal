@@ -23,42 +23,154 @@ use crate::{Blocking, Mode};
 
 // ==== Configuration ==================================================================================================
 
-/// Bit timing of one phase, in time quanta (tq) of the M_CAN clock divided by a prescaler the driver computes: a bit
-/// is `1 + phase_seg_1 + phase_seg_2` tq, sampled after `1 + phase_seg_1`.
+/// Bit timing of one phase: a time quantum (tq) is `prescaler` M_CAN clock periods, a bit is
+/// `1 + phase_seg_1 + phase_seg_2` tq, sampled after `1 + phase_seg_1`. [`NOMINAL_LIMITS`] and [`DATA_LIMITS`] give
+/// the ranges; `Can::new` refuses others with [`ConfigError::BitTiming`].
 ///
-/// The prescaler is `can_clock_hz / (bitrate * tq per bit)`, which must divide evenly. With a 60 MHz CAN clock:
-/// 500 kbit/s = prescaler 6 x 20 tq (`BitTiming::new(500_000, 15, 4, 4)`, sample point 80 %); 2 Mbit/s = prescaler 2 x
-/// 15 tq (`BitTiming::new(2_000_000, 11, 3, 3)`, 80 %).
+/// With a 60 MHz CAN clock: 500 kbit/s = prescaler 6 x 20 tq (`BitTiming::new(6, 15, 4, 4)`, sample point 80 %);
+/// 2 Mbit/s = prescaler 2 x 15 tq (`BitTiming::new(2, 11, 3, 3)`, 80 %). [`BitTiming::from_bitrate`] computes the
+/// prescaler from a bit rate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct BitTiming {
-    /// Bit rate, in bit/s.
-    pub bitrate: u32,
-    /// Propagation and phase segment 1, in tq: nominal 2..=256, data 1..=32.
+    /// M_CAN clock periods per tq.
+    pub prescaler: u16,
+    /// Propagation and phase segment 1 (`NTSEG1`/`DTSEG1` + 1), in tq.
     pub phase_seg_1: u8,
-    /// Phase segment 2, in tq: nominal 2..=128, data 1..=16.
+    /// Phase segment 2 (`NTSEG2`/`DTSEG2` + 1), in tq.
     pub phase_seg_2: u8,
-    /// Synchronization jump width, in tq: nominal 1..=128, data 1..=16.
+    /// Synchronization jump width, in tq.
     pub sjw: u8,
 }
 
 impl BitTiming {
     /// A bit timing; see the type's docs.
-    pub const fn new(bitrate: u32, phase_seg_1: u8, phase_seg_2: u8, sjw: u8) -> Self {
+    pub const fn new(prescaler: u16, phase_seg_1: u8, phase_seg_2: u8, sjw: u8) -> Self {
         Self {
-            bitrate,
+            prescaler,
             phase_seg_1,
             phase_seg_2,
             sjw,
         }
     }
 
-    fn to_mcan(self) -> mcan::config::BitTiming {
+    /// The bit timing for `bitrate` with these segments, if the CAN clock divides evenly into bits of
+    /// `1 + phase_seg_1 + phase_seg_2` tq (the prescaler is then `can_clock_hz / (bitrate * tq per bit)`). Doesn't
+    /// check the limits.
+    pub const fn from_bitrate(
+        can_clock_hz: u32,
+        bitrate: u32,
+        phase_seg_1: u8,
+        phase_seg_2: u8,
+        sjw: u8,
+    ) -> Option<Self> {
+        let tq = 1 + phase_seg_1 as u64 + phase_seg_2 as u64;
+        let periods = bitrate as u64 * tq;
+        if periods == 0 || !(can_clock_hz as u64).is_multiple_of(periods) {
+            return None;
+        }
+        let prescaler = can_clock_hz as u64 / periods;
+        if prescaler > u16::MAX as u64 {
+            return None;
+        }
+        Some(Self::new(prescaler as u16, phase_seg_1, phase_seg_2, sjw))
+    }
+
+    /// Time quanta per bit, `1 + phase_seg_1 + phase_seg_2`.
+    pub const fn tq_per_bit(&self) -> u32 {
+        1 + self.phase_seg_1 as u32 + self.phase_seg_2 as u32
+    }
+
+    /// M_CAN clock periods per bit.
+    const fn clocks_per_bit(&self) -> u32 {
+        self.prescaler as u32 * self.tq_per_bit()
+    }
+
+    /// Whether every field is within `limits`.
+    pub const fn is_within(&self, limits: &BitTimingLimits) -> bool {
+        1 <= self.prescaler
+            && self.prescaler <= limits.prescaler_max
+            && limits.phase_seg_1_min <= self.phase_seg_1
+            && self.phase_seg_1 <= limits.phase_seg_1_max
+            && limits.phase_seg_2_min <= self.phase_seg_2
+            && self.phase_seg_2 <= limits.phase_seg_2_max
+            && 1 <= self.sjw
+            && self.sjw <= limits.sjw_max
+    }
+
+    /// The same timing for `mcan`, which takes a bit rate and derives the prescaler from its `can_clock`: the bit
+    /// rate that gives back `self.prescaler` with a CAN clock of `timing_clock_hz` (a multiple of
+    /// [`Self::clocks_per_bit`], see [`timing_clock`]).
+    fn to_mcan(self, timing_clock_hz: u32) -> mcan::config::BitTiming {
         mcan::config::BitTiming {
             sjw: self.sjw,
             phase_seg_1: self.phase_seg_1,
             phase_seg_2: self.phase_seg_2,
-            bitrate: HertzU32::from_raw(self.bitrate),
+            bitrate: HertzU32::from_raw(timing_clock_hz / self.clocks_per_bit()),
+        }
+    }
+}
+
+/// The ranges of a [`BitTiming`]'s fields (minimum prescaler and SJW: 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct BitTimingLimits {
+    /// Highest prescaler.
+    pub prescaler_max: u16,
+    /// Lowest propagation and phase segment 1.
+    pub phase_seg_1_min: u8,
+    /// Highest propagation and phase segment 1.
+    pub phase_seg_1_max: u8,
+    /// Lowest phase segment 2.
+    pub phase_seg_2_min: u8,
+    /// Highest phase segment 2.
+    pub phase_seg_2_max: u8,
+    /// Highest synchronization jump width.
+    pub sjw_max: u8,
+}
+
+/// Limits of the nominal bit timing (`NBTP`), from Bosch's M_CAN user manual: NTSEG1 and NTSEG2 must not be 0, so
+/// both segments start at 2 tq. Phase segment 1 stops at 255, not the register's 256: `mcan` holds it in a `u8`.
+pub const NOMINAL_LIMITS: BitTimingLimits = BitTimingLimits {
+    prescaler_max: 512,
+    phase_seg_1_min: 2,
+    phase_seg_1_max: 255,
+    phase_seg_2_min: 2,
+    phase_seg_2_max: 128,
+    sjw_max: 128,
+};
+
+/// Limits of the data phase bit timing (`DBTP`), from Bosch's M_CAN user manual: DTSEG2 must not be 0, so phase
+/// segment 2 starts at 2 tq (`mcan` and UM10912 allow 1). With transmitter delay compensation the prescaler is at
+/// most [`DATA_PRESCALER_MAX_TDC`].
+pub const DATA_LIMITS: BitTimingLimits = BitTimingLimits {
+    prescaler_max: 32,
+    phase_seg_1_min: 1,
+    phase_seg_1_max: 32,
+    phase_seg_2_min: 2,
+    phase_seg_2_max: 16,
+    sjw_max: 16,
+};
+
+/// Highest data phase prescaler with transmitter delay compensation on (Bosch: DBRP 0 or 1 when DBTP.TDC = 1).
+pub const DATA_PRESCALER_MAX_TDC: u16 = 2;
+
+/// The CAN clock `mcan` is told, so that it computes the prescalers of `nominal` and `data` exactly: the least common
+/// multiple of their clock periods per bit (at most 512 x 384 and 32 x 48 for timings within the limits, so it fits a
+/// `u32`). `mcan` uses its `can_clock` for nothing else; the M_CAN's real clock is set by `CANnCLKDIV`.
+fn timing_clock(nominal: &BitTiming, data: Option<&BitTiming>) -> u32 {
+    const fn gcd(mut a: u32, mut b: u32) -> u32 {
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        a
+    }
+    let n = nominal.clocks_per_bit();
+    match data {
+        None => n,
+        Some(d) => {
+            let d = d.clocks_per_bit();
+            n / gcd(n, d) * d
         }
     }
 }
@@ -129,6 +241,11 @@ pub struct Config {
     pub mode: OperatingMode,
     /// CAN FD frame format of Bosch's original specification (`CCCR.NISO`), not ISO 11898-1:2015.
     pub non_iso: bool,
+    /// Send a frame again after it lost arbitration or met an error (`true`, the CAN default), or only once
+    /// (`false`, `CCCR.DAR`: one-shot, for every frame of this instance). In one-shot mode a frame leaves the
+    /// queue after its one attempt either way; a transmit event comes only if it was sent without error (Bosch:
+    /// event type "transmission in spite of cancellation"), a failed one just disappears.
+    pub automatic_retransmission: bool,
     /// Transmit queue order.
     pub tx_order: TxOrder,
     /// Acceptance filters for standard identifiers, at most `C::StandardFilters` (see [`DefaultCapacities`]). Use
@@ -149,6 +266,7 @@ impl Config {
             data_phase: None,
             mode: OperatingMode::Normal,
             non_iso: false,
+            automatic_retransmission: true,
             tx_order: TxOrder::Fifo,
             standard_filters: &[],
             extended_filters: &[],
@@ -163,7 +281,8 @@ impl Config {
 pub enum ConfigError {
     /// The message RAM crosses a 64 KB boundary (see the module docs).
     MessageRamNotAddressable,
-    /// A bit timing is out of range, or the CAN clock isn't a multiple of its bit rate times its tq per bit.
+    /// A bit timing is outside [`NOMINAL_LIMITS`] or [`DATA_LIMITS`], or the data prescaler is above
+    /// [`DATA_PRESCALER_MAX_TDC`] with transmitter delay compensation on.
     BitTiming,
     /// More filters than the message RAM has room for.
     TooManyFilters,
@@ -555,19 +674,36 @@ fn new_inner<'d, T: Instance, C: Capacities>(
     config: &Config,
     interrupts: u32,
 ) -> Result<McanCan<'d, T, C>, ConfigError> {
-    let deps = Dependencies::new(instance, tx, rx, config.can_clock_hz, &*ram);
+    // Before anything is clocked: a refused timing leaves the instance untouched.
+    let data = config.data_phase.as_ref().map(|d| &d.timing);
+    let timing_ok = config.nominal.is_within(&NOMINAL_LIMITS)
+        && match config.data_phase {
+            None => true,
+            Some(d) => {
+                d.timing.is_within(&DATA_LIMITS)
+                    && (d.tdc.is_none() || d.timing.prescaler <= DATA_PRESCALER_MAX_TDC)
+            }
+        };
+    if !timing_ok {
+        return Err(ConfigError::BitTiming);
+    }
+    let timing_clock_hz = timing_clock(&config.nominal, data);
+
+    let mut deps = Dependencies::new(instance, tx, rx, config.can_clock_hz, &*ram);
+    deps.set_timing_clock(timing_clock_hz);
     T::state().errors.store(0, Ordering::Relaxed);
 
     // CCCR.INIT = CCE = 1 from here on.
-    let mut can = CanConfigurable::<'d, T, _, C>::new(HertzU32::from_raw(config.nominal.bitrate), deps, ram)
+    let nominal = config.nominal.to_mcan(timing_clock_hz);
+    let mut can = CanConfigurable::<'d, T, _, C>::new(nominal.bitrate, deps, ram)
         .map_err(|_| ConfigError::MessageRamNotAddressable)?;
     let c = can.config();
-    c.nominal_timing = config.nominal.to_mcan();
+    c.nominal_timing = nominal;
     c.mode = match config.data_phase {
         None => mcan::config::Mode::Classic,
         Some(d) => mcan::config::Mode::Fd {
             allow_bit_rate_switching: d.bit_rate_switching,
-            data_phase_timing: d.timing.to_mcan(),
+            data_phase_timing: d.timing.to_mcan(timing_clock_hz),
         },
     };
     c.loopback = matches!(
@@ -604,6 +740,7 @@ fn new_inner<'d, T: Instance, C: Capacities>(
             OperatingMode::InternalLoopback | OperatingMode::BusMonitoring
         ));
         w.set_asm(config.mode == OperatingMode::Restricted);
+        w.set_dar(!config.automatic_retransmission);
     });
     let non_matching = match config.accept_non_matching {
         true => vals::NonMatchingFrames::AcceptFifo0,

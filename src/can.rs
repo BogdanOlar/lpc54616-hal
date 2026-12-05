@@ -15,9 +15,9 @@
 //!
 //! let ram = cortex_m::singleton!(: MessageRam = MessageRam::new()).unwrap();
 //! // 60 MHz CAN clock: 500 kbit/s = 6 x 20 tq, 2 Mbit/s data phase = 2 x 15 tq, both sampled at 80 %.
-//! let mut config = Config::new(60_000_000, BitTiming::new(500_000, 15, 4, 4));
+//! let mut config = Config::new(60_000_000, BitTiming::new(6, 15, 4, 4));
 //! config.data_phase = Some(DataPhase {
-//!     timing: BitTiming::new(2_000_000, 11, 3, 3),
+//!     timing: BitTiming::new(2, 11, 3, 3),
 //!     bit_rate_switching: true,
 //!     tdc: None,
 //! });
@@ -42,8 +42,9 @@
 //!
 //! The M_CAN clock is the main clock divided by 1..=256 (`CANnCLKDIV`); [`Config::can_clock_hz`] (and
 //! [`Dependencies::new`]) give the frequency, and panic unless it is a whole fraction of the main clock and at most
-//! [`MAX_CAN_CLOCK_HZ`] (80 MHz). The bit timing is made from it, so pick one that the bit rates divide: 60 MHz
-//! (180 MHz / 3) works for 125 kbit/s to 5 Mbit/s. The host clock `mcan` is given is the AHB clock.
+//! [`MAX_CAN_CLOCK_HZ`] (80 MHz). A [`BitTiming`] counts in its periods (prescaler and segments, as the registers
+//! do); [`BitTiming::from_bitrate`] needs a clock the bit rate divides: 60 MHz (180 MHz / 3) works for 125 kbit/s
+//! to 5 Mbit/s. The host clock `mcan` is given is the AHB clock.
 //!
 //! # Message RAM
 //!
@@ -75,9 +76,9 @@ mod frame;
 pub use driver::InterruptHandler;
 pub(crate) use driver::State;
 pub use driver::{
-    BitTiming, BusState, Can, CanRx, CanTx, CanTxEvents, Config, ConfigError, DataPhase, DefaultCapacities,
-    ErrorCounters, Errors, MessageRam, OperatingMode, Parts, Properties, ProtocolError, ProtocolErrors, Tdc, TxOrder,
-    WriteError,
+    BitTiming, BitTimingLimits, BusState, Can, CanRx, CanTx, CanTxEvents, Config, ConfigError, DATA_LIMITS,
+    DATA_PRESCALER_MAX_TDC, DataPhase, DefaultCapacities, ErrorCounters, Errors, MessageRam, NOMINAL_LIMITS,
+    OperatingMode, Parts, Properties, ProtocolError, ProtocolErrors, Tdc, TxOrder, WriteError,
 };
 pub use frame::{Envelope, ExtendedId, Frame, Id, StandardId, TxEvent};
 pub use mcan::filter::{Action, ExtFilter, Filter};
@@ -97,6 +98,7 @@ pub struct Dependencies<'d, T: Instance> {
     tx: Peri<'d, AnyPin>,
     rx: Peri<'d, AnyPin>,
     mrba: u32,
+    /// What `can_clock` tells `mcan`: the M_CAN clock, or the driver's timing clock (see `set_timing_clock`).
     can_clock_hz: u32,
 }
 
@@ -143,6 +145,13 @@ impl<'d, T: Instance> Dependencies<'d, T> {
             mrba,
             can_clock_hz,
         }
+    }
+
+    /// For the driver, which gives bit timings as prescalers: `mcan` takes a bit rate and divides its `can_clock` by
+    /// it, and uses `can_clock` for nothing else. The driver reports a clock that comes out exactly to its prescalers
+    /// (`driver::timing_clock`); the M_CAN's real clock stays what `new` set in `CANnCLKDIV`.
+    pub(crate) fn set_timing_clock(&mut self, hz: u32) {
+        self.can_clock_hz = hz;
     }
 }
 

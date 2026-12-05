@@ -10,7 +10,12 @@
 //!    no errors on either side;
 //! 3. error reporting: CAN1 rebuilt in bus monitoring mode (it doesn't acknowledge), so CAN0's frame gets acknowledge
 //!    errors until CAN0 is error passive;
-//! 4. both rebuilt in normal mode: traffic works again.
+//! 4. both rebuilt in normal mode: traffic works again;
+//! 5. bit timings outside the limits are refused (`ConfigError::BitTiming`);
+//! 6. a timing whose bit rates aren't whole numbers (prescaler 7 x 17 tq = 504.2 kbit/s, data 3 x 13 tq =
+//!    1.538 Mbit/s): the registers hold exactly the prescalers and segments given, and a burst gets through;
+//! 7. one-shot (`automatic_retransmission = false`): against a monitoring CAN1, one attempt (TEC 8, no transmit
+//!    event, nothing sent again); then with CAN1 back in normal mode, a burst with every transmit event.
 //!
 //! Ends "all passed".
 
@@ -24,11 +29,11 @@ use embassy_executor::Spawner;
 use embassy_futures::join::join3;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use lpc54616_hal::can::{
-    self, BitTiming, BusState, Can, Config, DataPhase, ExtendedId, Frame, MessageRam, OperatingMode, ProtocolError,
-    StandardId,
+    self, BitTiming, BusState, Can, Config, ConfigError, DataPhase, ExtendedId, Frame, MessageRam, OperatingMode,
+    ProtocolError, StandardId, Tdc,
 };
 use lpc54616_hal::clocks::{ClkIn, ClockConfig, PllSource};
-use lpc54616_hal::{Async, bind_interrupts, peripherals};
+use lpc54616_hal::{Async, bind_interrupts, pac, peripherals};
 use {defmt_rtt as _, panic_probe as _};
 
 defmt::timestamp!("{=u64:us}", Instant::now().as_micros());
@@ -43,9 +48,9 @@ const _: () = core::assert!(CLOCKS.validate().is_ok());
 
 /// 60 MHz: 500 kbit/s = 6 x 20 tq, 2 Mbit/s = 2 x 15 tq, both sampled at 80 %.
 fn can_config(mode: OperatingMode) -> Config {
-    let mut c = Config::new(60_000_000, BitTiming::new(500_000, 15, 4, 4));
+    let mut c = Config::new(60_000_000, BitTiming::new(6, 15, 4, 4));
     c.data_phase = Some(DataPhase {
-        timing: BitTiming::new(2_000_000, 11, 3, 3),
+        timing: BitTiming::new(2, 11, 3, 3),
         bit_rate_switching: true,
         tdc: None,
     });
@@ -186,6 +191,124 @@ async fn main(_spawner: Spawner) {
     Timer::after_millis(1).await;
     assert!(can0.properties().bus_state() == BusState::ErrorActive, "4. CAN0 state");
     burst("4. CAN0 -> CAN1", &mut can0, &mut can1).await;
+    drop(can0);
+    drop(can1);
+
+    // 5. Refused timings: phase segment 2 of 1 tq (nominal, data), a data prescaler of 3 with TDC, a prescaler of 0.
+    let mut refused = |c: Config| {
+        let r = Can::new_blocking(
+            p.CAN0.reborrow(),
+            p.PIO1_2.reborrow(),
+            p.PIO1_3.reborrow(),
+            &mut *ram0,
+            c,
+        );
+        assert!(matches!(r, Err(ConfigError::BitTiming)), "5. timing accepted");
+    };
+    let mut c = can_config(OperatingMode::Normal);
+    c.nominal = BitTiming::new(6, 16, 1, 1);
+    refused(c);
+    let mut c = can_config(OperatingMode::Normal);
+    c.data_phase.as_mut().unwrap().timing = BitTiming::new(2, 12, 1, 1);
+    refused(c);
+    let mut c = can_config(OperatingMode::Normal);
+    let d = c.data_phase.as_mut().unwrap();
+    d.timing = BitTiming::new(3, 7, 2, 2);
+    d.tdc = Some(Tdc {
+        offset: 24,
+        filter_window: 0,
+    });
+    refused(c);
+    let mut c = can_config(OperatingMode::Normal);
+    c.nominal.prescaler = 0;
+    refused(c);
+    info!("5. refused timings: ok");
+
+    // 6. Bit rates that aren't whole numbers.
+    let odd = |mode| {
+        let mut c = can_config(mode);
+        c.nominal = BitTiming::new(7, 12, 4, 4);
+        c.data_phase.as_mut().unwrap().timing = BitTiming::new(3, 8, 4, 2);
+        c
+    };
+    let mut can0 = Can::new(
+        p.CAN0.reborrow(),
+        p.PIO1_2.reborrow(),
+        p.PIO1_3.reborrow(),
+        Irqs,
+        &mut *ram0,
+        odd(OperatingMode::Normal),
+    )
+    .unwrap();
+    let mut can1 = Can::new(
+        p.CAN1.reborrow(),
+        p.PIO0_1.reborrow(),
+        p.PIO0_0.reborrow(),
+        Irqs,
+        &mut *ram1,
+        odd(OperatingMode::Normal),
+    )
+    .unwrap();
+    for regs in [pac::CAN0, pac::CAN1] {
+        let (n, d) = (regs.nbtp().read(), regs.dbtp().read());
+        info!("6. NBTP {=u32:#010x} DBTP {=u32:#010x}", n.0, d.0);
+        assert!(
+            (n.nbrp(), n.ntseg1(), n.ntseg2(), n.nsjw()) == (6, 11, 3, 3),
+            "6. NBTP"
+        );
+        assert!(
+            (d.dbrp(), d.dtseg1(), d.dtseg2(), d.dsjw()) == (2, 7, 3, 1),
+            "6. DBTP"
+        );
+    }
+    Timer::after_millis(1).await;
+    burst("6. CAN0 -> CAN1", &mut can0, &mut can1).await;
+    drop(can0);
+    drop(can1);
+
+    // 7. One-shot.
+    let mut one_shot = can_config(OperatingMode::Normal);
+    one_shot.automatic_retransmission = false;
+    let mut can0 = Can::new(
+        p.CAN0.reborrow(),
+        p.PIO1_2.reborrow(),
+        p.PIO1_3.reborrow(),
+        Irqs,
+        &mut *ram0,
+        one_shot,
+    )
+    .unwrap();
+    let can1 = Can::new(
+        p.CAN1.reborrow(),
+        p.PIO0_1.reborrow(),
+        p.PIO0_0.reborrow(),
+        Irqs,
+        &mut *ram1,
+        can_config(OperatingMode::BusMonitoring),
+    )
+    .unwrap();
+    Timer::after_millis(1).await;
+    can0.write_marked(&frame(1), 7).await.unwrap();
+    Timer::after_millis(10).await;
+    let counters = can0.properties().error_counters();
+    let errors = can0.properties().take_errors();
+    info!("7. one-shot, unacknowledged: counters {}, errors {}", counters, errors);
+    assert!(counters.tx == 8, "7. TEC: one attempt");
+    assert!(errors.nominal_phase().contains(ProtocolError::Ack), "7. no acknowledge error");
+    assert!(can0.try_read_tx_event().is_none(), "7. TX event for a failed frame");
+    drop(can1);
+    let mut can1 = Can::new(
+        p.CAN1.reborrow(),
+        p.PIO0_1.reborrow(),
+        p.PIO0_0.reborrow(),
+        Irqs,
+        &mut *ram1,
+        can_config(OperatingMode::Normal),
+    )
+    .unwrap();
+    Timer::after_millis(1).await;
+    assert!(can1.try_read().is_none(), "7. the failed frame was sent again");
+    burst("7. one-shot CAN0 -> CAN1", &mut can0, &mut can1).await;
 
     info!("can_async: all passed");
     loop {
