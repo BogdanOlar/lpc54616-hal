@@ -306,7 +306,9 @@ FDCAN, `mcan` inside. Choices:
   clears them, so whoever reads first records them); `service_flags` (handler, and `take_errors` with the error mask so
   blocking mode works too) clears only the IR flags it read. `Properties::{take_errors, wait_errors, bus_state,
   error_counters, protocol_status, recover}` (`protocol_status`: the raw PSR through `read_psr`, added 4 Dec 2026 for
-  the firmware's GetStatus). Bus-off recovery is manual (`recover()` clears CCCR.INIT).
+  the firmware's GetStatus). Bus-off recovery is manual (`recover()` clears CCCR.INIT). `has_errors()` (5 Dec 2026):
+  one atomic load, true if the handler recorded errors not taken yet; the firmware uses it to report the errors
+  behind a transmit outcome before the outcome itself, so the host sees them in bus order.
 - **Bit timing as prescaler + segments** (5 Dec 2026, for the firmware's `gs_usb`, where the kernel picks timings
   for any bit rate): `BitTiming { prescaler, phase_seg_1, phase_seg_2, sjw }`, `BitTiming::from_bitrate(clock,
   bitrate, …) -> Option` for the old style. Limits `NOMINAL_LIMITS` / `DATA_LIMITS` / `DATA_PRESCALER_MAX_TDC`, from

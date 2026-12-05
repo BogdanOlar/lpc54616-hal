@@ -1206,6 +1206,14 @@ impl<T: Instance, M: Mode> Properties<'_, T, M> {
         Errors(T::state().errors.swap(0, Ordering::Relaxed))
     }
 
+    /// Whether errors the interrupt handler has seen are waiting for [`Self::take_errors`]: one atomic load, no
+    /// register access. In async mode the interrupt handler sees every error as it happens, so this tells whether
+    /// errors happened before, e.g., a transmit outcome just read. Without the interrupt handler it only sees what
+    /// earlier calls of driver functions collected.
+    pub fn has_errors(&self) -> bool {
+        T::state().errors.load(Ordering::Relaxed) != 0
+    }
+
     /// Starts bus-off recovery: after bus-off the M_CAN stays off the bus (`CCCR.INIT`) until this is called, then
     /// rejoins after 129 x 11 recessive bits. Does nothing if not bus-off. Frames queued before bus-off are sent
     /// then.
