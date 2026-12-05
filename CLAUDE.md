@@ -1,7 +1,10 @@
 # lpc54616-hal: context for working on this repo
 
 HAL for the **NXP LPC54616** (Cortex-M4F, 180 MHz max) on top of the user's own chiptool PAC,
-`~/Workspace/Projects/lpc54616-pac` (path dependency). Created 3 Dec 2026 as a scaffold: no drivers yet.
+`~/Workspace/Projects/lpc54616-pac` (crates.io `0.1`, published 5 Dec 2026; to try a PAC fix before it is
+released, add a `[patch.crates-io]` pointing at the local checkout, and don't commit it). Created 3 Dec 2026.
+Releases: `CHANGELOG.md` (`[Unreleased]` on top), package `include` list in `Cargo.toml` (CLAUDE.md and `.vscode`
+stay out of the crate).
 
 ## Why this crate exists
 

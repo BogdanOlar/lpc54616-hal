@@ -3,17 +3,36 @@
 Hardware abstraction layer for the NXP LPC54616 (Cortex-M4F, 180 MHz), built on
 [`lpc54616-pac`](https://github.com/BogdanOlar/lpc54616-pac).
 
-**Work in progress:** no drivers yet.
+Drivers:
 
-- Every driver has a blocking API, usable without any async runtime.
-- The `embassy` feature adds async APIs (`embedded-hal-async`), for [Embassy](https://embassy.dev).
+| Module | What | Blocking | Async (`embassy`) |
+|---|---|---|---|
+| `clocks` | `init(Config)`: FRO 12 MHz (default) or the system PLL from the FRO or a crystal, up to 180 MHz, with core voltages, flash wait states and prefetch | yes | |
+| `gpio` | `Input`, `Output`, `OutputOpenDrain`, `Flex`, `AnyPin`; `embedded-hal` 1.0 digital traits | yes | |
+| `can` | CAN FD on both M_CAN instances, built on [`mcan`](https://crates.io/crates/mcan): RX FIFO, TX queue, TX events, filters, bit timings as bit rate or prescaler + segments, one-shot mode, cancellation, error counters and bus-off recovery | yes | yes |
+| `usb` | USB1 high-speed device (480 Mbit/s) for [`embassy-usb`](https://crates.io/crates/embassy-usb), with errata workarounds (USB.15 and others) | | yes (only) |
+| `eeprom` | the on-chip EEPROM, **read-only** | yes | |
+| time driver | `embassy-time` driver on a CTIMER at 1 MHz: pick one of `time-driver-ctimer0` … `time-driver-ctimer4` | | |
+
+- Every driver but USB has a blocking API, usable without any async runtime. The `embassy` feature adds the async
+  APIs; they need no particular executor.
 - The application binds interrupts with `bind_interrupts!`; the HAL defines no interrupt handlers of its own,
   except the time driver's.
-- `embassy-time` driver on a CTIMER at 1 MHz: pick one of `time-driver-ctimer0` … `time-driver-ctimer4`.
+- Drivers take peripheral singletons (`Peri<'d, T>`), in the style of the Embassy HALs.
+- The PAC is re-exported as `lpc54616_hal::pac` for everything the drivers don't cover.
 
 ```rust,ignore
-let p = lpc54616_hal::init(Default::default());
+use lpc54616_hal::clocks::{ClkIn, ClockConfig, PllSource};
+use lpc54616_hal::gpio::{Level, Output};
+
+let mut config = lpc54616_hal::Config::default();
+config.clocks = ClockConfig::pll(PllSource::ClkIn(ClkIn::Crystal(12_000_000)), 180_000_000);
+let p = lpc54616_hal::init(config);
+let mut led = Output::new(p.PIO1_12, Level::Low);
+led.set_high();
 ```
+
+Not there yet: USART, SPI, I2C (Flexcomm), DMA, pin interrupts, PWM, watchdog.
 
 ## Chips
 
@@ -47,13 +66,22 @@ crate's `memory.x` uses 96 KB (all the LPC54616J256ET180 has: it lacks SRAM2/3).
 
 ## Examples
 
-The examples target the Waveshare USB-CAN-FD-B board (LPC54616J512BD100):
+The examples target the Waveshare USB-CAN-FD-B board (LPC54616J512BD100, 12 MHz crystal) and flash with
+[probe-rs](https://probe.rs) (`.cargo/config.toml` in the repository):
 
 ```sh
 cargo run --release --example blinky_pac
+cargo run --release --example gpio_test
 cargo run --release --example embassy_blinky --features embassy,time-driver-ctimer0
-cargo run --release --example time_driver_wrap --features embassy,time-driver-ctimer4
+cargo run --release --example clocks_pll --features embassy,time-driver-ctimer4
+cargo run --release --example can_loopback
+cargo run --release --example can_async --features defmt,embassy,time-driver-ctimer4
+cargo run --release --example usb_loopback --features defmt,embassy,time-driver-ctimer4
+cargo run --release --example eeprom_read
 ```
+
+`can_crosswire` needs the board's two CAN ports wired together; `usb_loopback` comes with a host-side test,
+`scripts/usb_loopback.py` (pyusb).
 
 ## Documentation
 

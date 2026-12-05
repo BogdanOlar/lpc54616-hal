@@ -6,8 +6,7 @@
 //! executor too, under `embassy_futures::block_on`).
 //!
 //! Interrupts are bound by the application with [`bind_interrupts!`]: the HAL never defines an interrupt handler
-//! itself (the time driver's, once there is one, is the only exception), so any vector can get a hand-written
-//! handler instead.
+//! itself (the time driver's is the only exception), so any vector can get a hand-written handler instead.
 //!
 //! ```rust,ignore
 //! let p = lpc54616_hal::init(Default::default());

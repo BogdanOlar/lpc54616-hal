@@ -9,6 +9,7 @@ categories = ["embedded", "hardware-support", "no-std"]
 readme = "README.md"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/BogdanOlar/lpc54616-hal"
+include = ["/src", "/examples", "/scripts", "/build.rs", "/memory.x", "/lpc54616-boot.x", "/README.md", "/CHANGELOG.md", "/LICENSE-*"]
 
 [package.metadata.docs.rs]
 features = ["defmt", "embassy"]
@@ -17,8 +18,7 @@ targets = []
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
-# lpc54616-pac = { version = "0.1", features = ["critical-section"] }
-lpc54616-pac = { path = "../lpc54616-pac", default-features = false, features = ["critical-section"] }
+lpc54616-pac = { version = "0.1", default-features = false }
 cortex-m = "0.7.7"
 # `set-vtor`/`set-sp`: the vector table isn't at 0x0 (the boot header is, see lpc54616-boot.x).
 cortex-m-rt = { version = "0.7.5", optional = true, features = ["set-vtor", "set-sp"] }
