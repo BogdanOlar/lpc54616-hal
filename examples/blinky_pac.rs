@@ -32,11 +32,12 @@ use lpc54616_hal::pac::{self, iocon::vals::Digimode};
 /// PIO1_12, flat index n = port * 32 + pin (as `iocon.pin(n)` / `gpio.b(n)`).
 pub const LED: usize = 32 + 12;
 
-/// The other LED-matrix lines: PIO1_22, PIO1_24, PIO0_8, PIO0_7, PIO1_5, PIO1_6, PIO1_23, PIO1_26, PIO1_29.
+/// The lines held low (the other LED pins, and PIO1_5/6): PIO1_22, PIO1_24, PIO0_8, PIO0_7, PIO1_5, PIO1_6, PIO1_23, PIO1_26, PIO1_29.
 const AUX: [usize; 9] = [32 + 22, 32 + 24, 8, 7, 32 + 5, 32 + 6, 32 + 23, 32 + 26, 32 + 29];
 
-/// Make the PWR LED (PIO1_12) an output, off. The board's LEDs are a matrix with other GPIOs: PIO1_12 high with the
-/// other LED lines driven low shows PWR red, so those are driven low first. Raw PAC writes until there is a GPIO driver.
+/// Make the PWR LED (PIO1_12) an output, off. Each LED is a red and a blue LED in anti-parallel between two GPIOs
+/// (PWR: PIO1_12 and PIO1_26): PIO1_12 high with PIO1_26 low shows PWR red. All the other lines are driven low first,
+/// so the other LEDs stay off. Raw PAC writes until there is a GPIO driver.
 pub fn led_init() {
     pac::SYSCON.ahbclkctrlset0().write(|w| {
         w.set_iocon(true);

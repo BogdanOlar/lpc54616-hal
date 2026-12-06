@@ -4,8 +4,9 @@
 
 use lpc54616_hal::gpio::{Level, Output};
 
-/// The PWR LED (red). The board's LEDs are a matrix with other GPIOs: PIO1_12 high with the other LED lines driven
-/// low lights PWR, so those are driven low and kept so.
+/// The PWR LED (red). Each of the board's four LEDs is a red and a blue LED in anti-parallel between two GPIOs (PWR:
+/// PIO1_12 and PIO1_26), so PIO1_12 high with PIO1_26 low lights PWR red. The other LED lines (and PIO1_5/6, not
+/// LEDs) are driven low and kept so: the other LEDs stay off.
 pub struct PwrLed {
     led: Output<'static>,
     _aux: [Output<'static>; 9],
@@ -18,8 +19,8 @@ impl PwrLed {
     }
 }
 
-/// `pwr_led!(p)`: a [`PwrLed`] (off) from PIO1_12 and the other LED-matrix lines PIO1_22, PIO1_24, PIO0_8, PIO0_7,
-/// PIO1_5, PIO1_6, PIO1_23, PIO1_26, PIO1_29, taken from the `Peripherals` `p`.
+/// `pwr_led!(p)`: a [`PwrLed`] (off) from PIO1_12 and the lines held low, PIO1_22, PIO1_24, PIO0_8, PIO0_7, PIO1_5,
+/// PIO1_6, PIO1_23, PIO1_26, PIO1_29, taken from the `Peripherals` `p`.
 #[macro_export]
 macro_rules! pwr_led {
     ($p:ident) => {
