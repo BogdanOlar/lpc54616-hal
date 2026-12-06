@@ -2,3 +2,4 @@
 Cargo.lock
 **/*.rs.bk
 .claude/settings.local.json
+CLAUDE.local.md
