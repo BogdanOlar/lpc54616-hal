@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+* Examples: `usb_loopback` has a sink (`0x02`) and a source (`0x83`) for throughput, each in its own task;
+  `scripts/usb_loopback.py stream` measures them.
+
 ## v0.1.1 - 2026-12-07
 
 * CAN: receive a frame where it lies in the message RAM, without copying it first: `CanRx::try_read_with` and

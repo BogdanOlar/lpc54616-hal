@@ -3,7 +3,7 @@
 
 Needs pyusb and udev access to c0de:cafe (`/etc/udev/rules.d/71-embassy-testusb.rules`). Run with any Python that has
 pyusb, e.g. the wscanfd repo's `.venv/bin/python scripts/usb_loopback.py [tests...]`; tests: info, echo, usb15,
-prearmed, speed (default: all).
+prearmed, speed (default: all), stream (on request).
 
 - echo: OUT transfers of 1..1100 bytes (multiples of 512 left out: no ZLP from libusb), each read back and compared.
 - usb15: OUT of n bytes with first byte 0xA5 on 0x01, then the echo on 0x81: the IN is armed after the OUT (the
@@ -11,16 +11,19 @@ prearmed, speed (default: all).
 - prearmed: OUT of n bytes on 0x01, read 0x82 (armed with 0xA5, 1, 2, ... before the OUT: `HoldAndSkip`'s case),
   then the echo on 0x81. Counts zeroed first bytes on 0x82 by n mod 16.
 - speed: 511-byte ping-pong (latency-bound) and 4095-byte transfers each way via the echo.
+- stream: throughput with 64 KB transfers: the 0x83 source, the 0x02 sink, both at once; then the echo with a
+  writer and a reader thread (transfers queued ahead, checked).
 """
 import collections
 import os
 import sys
+import threading
 import time
 
 import usb.core
 import usb.util
 
-OUT, ECHO, FIXED = 0x01, 0x81, 0x82
+OUT, ECHO, FIXED, SINK, SOURCE = 0x01, 0x81, 0x82, 0x02, 0x83
 PATTERN = bytes([0xA5] + list(range(1, 64)))
 
 
@@ -118,10 +121,73 @@ def speed(d):
     return True
 
 
+def timed(secs, f):
+    """Calls f() (which returns a byte count) until secs have passed; returns MB/s."""
+    n = 0
+    t = time.perf_counter()
+    while time.perf_counter() - t < secs:
+        n += f()
+    return n / (time.perf_counter() - t) / 1e6
+
+
+def stream(d, secs=3.0):
+    chunk = 64 * 1024
+    out_data = os.urandom(chunk)
+    source = bytes(i & 0xFF for i in range(512))
+
+    def rd():
+        got = d.read(SOURCE, chunk, timeout=2000)
+        assert len(got) == chunk and bytes(got[:512]) == source, "source data wrong"
+        return len(got)
+
+    def wr():
+        return d.write(SINK, out_data, timeout=2000)
+
+    results = {}
+    results["IN (0x83 source)"] = timed(secs, rd)
+    results["OUT (0x02 sink)"] = timed(secs, wr)
+    both = {}
+    th = [threading.Thread(target=lambda k=k, f=f: both.__setitem__(k, timed(secs, f)))
+          for k, f in (("in", rd), ("out", wr))]
+    for t in th:
+        t.start()
+    for t in th:
+        t.join()
+    results["both at once: IN"] = both["in"]
+    results["both at once: OUT"] = both["out"]
+
+    # Echo with transfers queued ahead: a writer thread and a reader, 4095-byte transfers, checked.
+    k = 2000
+    data = [os.urandom(4095) for _ in range(8)]
+    bad = []
+
+    def echo_writer():
+        for i in range(k):
+            d.write(OUT, data[i % 8], timeout=2000)
+
+    def echo_reader():
+        for i in range(k):
+            if bytes(d.read(ECHO, 4096, timeout=2000)) != data[i % 8]:
+                bad.append(i)
+
+    t = time.perf_counter()
+    th = [threading.Thread(target=echo_writer), threading.Thread(target=echo_reader)]
+    for x in th:
+        x.start()
+    for x in th:
+        x.join()
+    results["echo, writer and reader threads"] = k * 4095 / (time.perf_counter() - t) / 1e6
+    for name, v in results.items():
+        print("stream: %-32s %6.2f MB/s" % (name, v))
+    print("stream: echo transfers wrong: %d / %d" % (len(bad), k))
+    return not bad
+
+
 def main():
     tests = sys.argv[1:] or ["info", "echo", "usb15", "prearmed", "speed"]
     d = find()
-    funcs = {"info": lambda d: info(d) or True, "echo": echo, "usb15": usb15, "prearmed": prearmed, "speed": speed}
+    funcs = {"info": lambda d: info(d) or True, "echo": echo, "usb15": usb15, "prearmed": prearmed, "speed": speed,
+             "stream": stream}
     ok = all([funcs[t](d) for t in tests])
     print("all passed" if ok else "FAILED")
     sys.exit(0 if ok else 1)

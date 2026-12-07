@@ -51,6 +51,7 @@ panic-probe = { version = "1.0", features = ["print-defmt"] }
 embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread", "defmt"] }
 embassy-time = { version = "0.5.1", features = ["defmt"] }
 embassy-usb = { version = "0.6", features = ["defmt"] }
+static_cell = "2.1"
 
 [features]
 default = ["rt", "lpc54616j512bd100"]
