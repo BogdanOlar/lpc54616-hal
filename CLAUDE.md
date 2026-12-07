@@ -323,6 +323,15 @@ An embassy-style driver shaped like embassy-stm32's FDCAN, `mcan` inside:
 - `split(&mut self)` -> `Parts` (borrowed, two lifetimes: `CanTx<'a, 'd, …>`), so the M_CAN can't be clock-gated
   while a part lives. Reconfigure = drop + `Can::new` again with `reborrow()`ed singletons. Drop disables the NVIC line
   before `Dependencies` gates the clock.
+- **RX in place:** `CanRx::try_read_with(|m: &RxFrame| …)` / `read_with` lend the oldest RX FIFO 0 element without
+  copying (`RxFrame::data()` borrows the message RAM), then acknowledge it (RXF0A) after the closure. The FIFO is
+  read through the registers, not `mcan`'s `receive()` (which copies the whole 72-byte element): element address =
+  `MRBA.ba << 16 | RXF0C.F0SA << 2` + `RXF0S.F0GI` x `size_of::<C::RxFifo0Message>()`; header decoded by
+  `RxFrame` (R0 ESI/XTD/RTR/ID, R1 FDF/BRS/DLC/RXTS). Sound because the FIFO runs in blocking mode (`mcan`'s
+  default): the M_CAN doesn't write an element before its acknowledgement. `poll_ready`/`ready` wait without taking
+  (for `select`s that shouldn't move frames). `try_read`/`read` = `…_with(|m| m.to_envelope())`. Board: `can_async`
+  checks every `RxFrame` field and that `data()` lies in the message RAM, and receives the bursts through all three
+  ways in turn; all passed, bursts unchanged (~10.9 ms).
 - `Frame`: own type (id, raw DLC, FDF/BRS/ESI/RTR, 64-byte buffer), `new`/`new_remote`/`new_fd` (pads to the next FD
   length), `embedded_can::Frame` impl. `TxEvent` carries marker/id/DLC/FD/BRS; no TX timestamp (`mcan` keeps the
   element header private).

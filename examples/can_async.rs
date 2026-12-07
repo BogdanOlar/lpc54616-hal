@@ -4,9 +4,11 @@
 //! `cargo run --release --example can_async --features defmt,embassy,time-driver-ctimer4`
 //!
 //! 180 MHz from the crystal, M_CAN clock 60 MHz, 500 kbit/s nominal, 2 Mbit/s data phase:
-//! 1. blocking driver, CAN0 in internal loopback: every frame comes back;
+//! 1. blocking driver, CAN0 in internal loopback: every frame comes back, copied (`blocking_read`) and lent in place
+//!    (`try_read_with`: every field as sent, the data in the message RAM);
 //! 2. async drivers, CAN0 -> CAN1 then CAN1 -> CAN0: a burst of 48 frames (more than the 16-entry transmit queue, so
-//!    `write` has to wait for room), received and checked as they come, with a transmit event for each, in order;
+//!    `write` has to wait for room), received in turn by `read`, `read_with` and `ready` + `try_read_with`, and
+//!    checked as they come, with a transmit event for each, in order;
 //!    no errors on either side;
 //! 3. error reporting: CAN1 rebuilt in bus monitoring mode (it doesn't acknowledge), so CAN0's frame gets acknowledge
 //!    errors until CAN0 is error passive;
@@ -25,7 +27,7 @@
 #![no_std]
 #![no_main]
 
-use defmt::{assert, info, panic};
+use defmt::{assert, info, panic, unwrap};
 use embassy_executor::Spawner;
 use embassy_futures::join::join3;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
@@ -88,6 +90,12 @@ async fn main(_spawner: Spawner) {
     let ram0 = cortex_m::singleton!(: MessageRam = MessageRam::new()).unwrap();
     let ram1 = cortex_m::singleton!(: MessageRam = MessageRam::new()).unwrap();
 
+    // Where CAN0's frames are received: `RxFrame::data` borrows them there.
+    let ram0_range = {
+        let start = &*ram0 as *const MessageRam as usize;
+        start..start + size_of::<MessageRam>()
+    };
+
     // 1. Blocking, internal loopback. Case label "CAN1" = CAN0 on PIO1_2/PIO1_3, "CAN2" = CAN1 on PIO0_1/PIO0_0.
     {
         let mut can = Can::new_blocking(
@@ -104,10 +112,35 @@ async fn main(_spawner: Spawner) {
             let e = can.blocking_read();
             assert!(e.frame == f, "loopback: frame {} came back as {}", f, e.frame);
         }
+        // The same frames lent in place (`try_read_with`): every field as sent, the data in the message RAM.
+        for i in 0..12 {
+            let f = frame(i);
+            can.blocking_write(&f).unwrap();
+            let mut rx = can.split().rx;
+            let ok = loop {
+                let r = rx.try_read_with(|m| {
+                    let in_ram = m.data().is_empty() || ram0_range.contains(&(m.data().as_ptr() as usize));
+                    m.id() == f.id()
+                        && m.is_extended() == f.is_extended()
+                        && m.dlc() == f.dlc()
+                        && m.data() == f.data()
+                        && m.is_remote_frame() == f.is_remote_frame()
+                        && m.is_fd() == f.is_fd()
+                        && m.bit_rate_switching() == f.bit_rate_switching()
+                        && !m.error_state_indicator()
+                        && m.to_frame() == f
+                        && in_ram
+                });
+                if let Some(ok) = r {
+                    break ok;
+                }
+            };
+            assert!(ok, "loopback: frame {} differs when lent in place", f);
+        }
         assert!(can.try_read().is_none(), "loopback: extra frame");
         let errors = can.properties().take_errors();
         assert!(errors.is_empty(), "loopback: errors {}", errors);
-        info!("1. blocking loopback: ok");
+        info!("1. blocking loopback (copied and lent in place): ok");
     }
 
     // 2. Async, both ways.
@@ -479,7 +512,17 @@ async fn burst<A: can::Instance, B: can::Instance>(dir: &str, a: &mut Can<'_, A,
     let receive = async {
         let mut last_ts = None;
         for i in 0..N {
-            let Ok(e) = with_timeout(TIMEOUT, rx.read()).await else {
+            // The three ways to receive, in turn: a copy (`read`), lent in place (`read_with`), or waiting without
+            // taking (`ready`) and then lent in place (`try_read_with`).
+            let e = match i % 3 {
+                0 => with_timeout(TIMEOUT, rx.read()).await,
+                1 => with_timeout(TIMEOUT, rx.read_with(|m| m.to_envelope())).await,
+                _ => match with_timeout(TIMEOUT, rx.ready()).await {
+                    Ok(()) => Ok(unwrap!(rx.try_read_with(|m| m.to_envelope()))),
+                    Err(t) => Err(t),
+                },
+            };
+            let Ok(e) = e else {
                 panic!("{}: frame {} not received", dir, i);
             };
             assert!(e.frame == frame(i), "{}: frame {}: got {}", dir, i, e.frame);

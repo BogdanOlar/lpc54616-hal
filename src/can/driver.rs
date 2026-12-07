@@ -1,7 +1,7 @@
 //! The CAN driver: [`Can`] and its parts, on top of `mcan`.
 
 use core::marker::PhantomData;
-use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU32, Ordering, compiler_fence};
 
 use embassy_hal_internal::Peri;
 use mcan::bus::{CanConfigurable, DynAux as _};
@@ -11,11 +11,11 @@ use mcan::filter::{ExtFilter, Filter};
 use mcan::generic_array::typenum::consts::*;
 use mcan::message::{rx, tx};
 use mcan::messageram::{Capacities, SharedMemory};
-use mcan::rx_fifo::{DynRxFifo as _, Fifo0, RxFifo};
+use mcan::rx_fifo::{Fifo0, RxFifo};
 use mcan::tx_buffers::{DynTx as _, Tx};
 use mcan::tx_event_fifo::{DynTxEventFifo as _, TxEventFifo};
 
-use super::frame::{Envelope, Frame, TxEvent};
+use super::frame::{Envelope, Frame, RX_HEADER_BYTES, RxFrame, TxEvent};
 use super::{Dependencies, Instance, RxPin, TxPin};
 use crate::interrupt::typelevel::Interrupt as _;
 use crate::pac::can::{regs, vals};
@@ -559,7 +559,6 @@ fn read_psr<T: Instance>() -> regs::Psr {
     psr
 }
 
-
 /// The marker of a marked frame that left the transmit queue unsent (cancelled: one-shot attempt failed, or
 /// [`CanTx::cancel_all`]), and forgets it. Marked frames that were sent are forgotten on the way (their transmit
 /// events report them).
@@ -739,8 +738,7 @@ fn new_inner<'d, T: Instance, C: Capacities>(
         && match config.data_phase {
             None => true,
             Some(d) => {
-                d.timing.is_within(&DATA_LIMITS)
-                    && (d.tdc.is_none() || d.timing.prescaler <= DATA_PRESCALER_MAX_TDC)
+                d.timing.is_within(&DATA_LIMITS) && (d.tdc.is_none() || d.timing.prescaler <= DATA_PRESCALER_MAX_TDC)
             }
         };
     if !timing_ok {
@@ -837,7 +835,7 @@ impl<'d, T: Instance, M: Mode, C: Capacities> Can<'d, T, M, C> {
                 _mode: PhantomData,
             },
             rx: CanRx {
-                fifo: &mut self.can.rx_fifo_0,
+                _fifo: &mut self.can.rx_fifo_0,
                 _mode: PhantomData,
             },
             tx_events: CanTxEvents {
@@ -1044,20 +1042,54 @@ impl<T: Instance, C: Capacities> CanTx<'_, '_, T, crate::Async, C> {
     }
 }
 
+/// MRBA's `ba` field: the message RAM address's bits 31:16.
+const MRBA_BA_SHIFT: u32 = 16;
+
 /// The receiving part of a [`Can`].
+///
+/// [`try_read`](Self::try_read) and `read` return a copy of the frame ([`Envelope`]);
+/// [`try_read_with`](Self::try_read_with) and `read_with` lend it where it lies in the message RAM ([`RxFrame`]),
+/// for code that wants to copy it only once, straight to where it goes. `poll_ready` waits for a frame without
+/// taking it, so that a `select` doesn't move frames through its result.
 pub struct CanRx<'a, 'd, T: Instance, M: Mode, C: Capacities = DefaultCapacities> {
-    fifo: &'a mut RxFifo<'d, Fifo0, T, C::RxFifo0Message>,
+    // Not used: the FIFO is read through the registers (`try_read_with`). Held so that only this part reads it.
+    _fifo: &'a mut RxFifo<'d, Fifo0, T, C::RxFifo0Message>,
     _mode: PhantomData<M>,
 }
 
 impl<T: Instance, M: Mode, C: Capacities> CanRx<'_, '_, T, M, C> {
     /// The oldest frame in the RX FIFO, if any.
     pub fn try_read(&mut self) -> Option<Envelope> {
-        let m = self.fifo.receive().ok()?;
-        Some(Envelope {
-            ts: rx::AnyMessage::timestamp(&m),
-            frame: Frame::from_rx(&m),
-        })
+        self.try_read_with(|f| f.to_envelope())
+    }
+
+    /// Calls `f` with the oldest frame in the RX FIFO, if any, still in its FIFO element, then frees the element.
+    /// The frame is gone afterwards, whatever `f` did with it.
+    pub fn try_read_with<R>(&mut self, f: impl FnOnce(&RxFrame<'_>) -> R) -> Option<R> {
+        let regs = T::regs();
+        let status = regs.rxf0s().read();
+        if status.f0fl() == 0 {
+            return None;
+        }
+        let index = status.f0gi();
+        // The element as the M_CAN finds it: the message RAM base (MRBA, high half), the FIFO's start (a word
+        // offset), the element size (that of `mcan`'s element type, which is what it writes to RXESC). No fence before
+        // reading it: its address depends on the RXF0S read, and the Cortex-M4 doesn't reorder loads.
+        let ram = (regs.mrba().read().ba() as usize) << MRBA_BA_SHIFT;
+        let fifo = regs.rxf0c().read().f0sa() as usize * size_of::<u32>();
+        let element = (ram | fifo) + index as usize * size_of::<C::RxFifo0Message>();
+        let capacity = size_of::<C::RxFifo0Message>() - RX_HEADER_BYTES;
+        // SAFETY: an element of the FIFO, which `Can` keeps in the `MessageRam` it borrows (word-aligned elements of
+        // `size_of::<C::RxFifo0Message>()` bytes, a header and the data). In blocking mode (`mcan`'s default,
+        // kept by the driver) the M_CAN doesn't write an element until it is acknowledged, below, after `f`: the
+        // borrow can't outlive `f`.
+        let frame = unsafe { RxFrame::from_element(element as *const u32, capacity) };
+        let r = f(&frame);
+        // Every read of the element before the acknowledgement hands it back to the M_CAN. Only the compiler needs
+        // holding back: the Cortex-M4 doesn't let the store overtake earlier loads.
+        compiler_fence(Ordering::Release);
+        regs.rxf0a().write(|w| w.set_f0ai(index));
+        Some(r)
     }
 
     /// The oldest frame in the RX FIFO, spinning until there is one.
@@ -1074,14 +1106,38 @@ impl<T: Instance, M: Mode, C: Capacities> CanRx<'_, '_, T, M, C> {
 impl<T: Instance, C: Capacities> CanRx<'_, '_, T, crate::Async, C> {
     /// The oldest frame in the RX FIFO, waiting for one. Cancel-safe: dropped before completion, no frame was taken.
     pub async fn read(&mut self) -> Envelope {
+        self.read_with(|f| f.to_envelope()).await
+    }
+
+    /// [`Self::try_read_with`], waiting for a frame. Cancel-safe: dropped before completion, no frame was taken and
+    /// `f` wasn't called.
+    pub async fn read_with<R>(&mut self, f: impl FnOnce(&RxFrame<'_>) -> R) -> R {
+        let mut f = Some(f);
         core::future::poll_fn(|cx| {
             T::state().rx_waker.register(cx.waker());
-            match self.try_read() {
-                Some(e) => core::task::Poll::Ready(e),
-                None => core::task::Poll::Pending,
+            if T::regs().rxf0s().read().f0fl() == 0 {
+                return core::task::Poll::Pending;
             }
+            // A frame waits, and only this part takes frames: `try_read_with` finds it.
+            let r = self.try_read_with(unwrap!(f.take()));
+            core::task::Poll::Ready(unwrap!(r))
         })
         .await
+    }
+
+    /// Ready when a frame waits in the RX FIFO; takes nothing. Then [`Self::try_read_with`] or
+    /// [`Self::try_read`] returns it.
+    pub fn poll_ready(&mut self, cx: &mut core::task::Context<'_>) -> core::task::Poll<()> {
+        T::state().rx_waker.register(cx.waker());
+        match T::regs().rxf0s().read().f0fl() {
+            0 => core::task::Poll::Pending,
+            _ => core::task::Poll::Ready(()),
+        }
+    }
+
+    /// Waits until a frame waits in the RX FIFO, without taking it; see [`Self::poll_ready`].
+    pub async fn ready(&mut self) {
+        core::future::poll_fn(|cx| self.poll_ready(cx)).await
     }
 }
 

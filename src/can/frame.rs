@@ -2,15 +2,48 @@
 
 use mcan::embedded_can;
 pub use mcan::embedded_can::{ExtendedId, Id, StandardId};
-use mcan::message::{Raw, TooMuchData, rx, tx};
+use mcan::message::{Raw, TooMuchData, tx};
 
-/// Payload lengths of the 16 CAN FD data length codes.
-const FD_LENGTHS: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64];
+/// Largest payload of a classic frame, in bytes.
+const CLASSIC_MAX_LEN: u8 = 8;
+/// Largest payload of a CAN FD frame, in bytes.
+const FD_MAX_LEN: usize = 64;
+/// Mask of a data length code (4 bits).
+const DLC_MASK: u8 = 0xF;
+/// Payload lengths of the CAN FD data length codes.
+const FD_LENGTHS: [u8; DLC_MASK as usize + 1] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, FD_MAX_LEN as u8];
 
 const FDF: u8 = 1 << 0;
 const BRS: u8 = 1 << 1;
 const ESI: u8 = 1 << 2;
 const RTR: u8 = 1 << 3;
+
+// RX element header (UM10912 tables 759 and 760): word R0, then word R1.
+/// Index of word R0 in the header.
+const R0: usize = 0;
+/// Index of word R1 in the header.
+const R1: usize = 1;
+/// Words in the header: R0 and R1.
+const RX_HEADER_WORDS: usize = 2;
+/// Size of the header.
+pub(super) const RX_HEADER_BYTES: usize = RX_HEADER_WORDS * size_of::<u32>();
+/// R0: error state indicator.
+const R0_ESI: u32 = 1 << 31;
+/// R0: extended (29-bit) identifier.
+const R0_XTD: u32 = 1 << 30;
+/// R0: remote transmission request.
+const R0_RTR: u32 = 1 << 29;
+/// R0: shift of a standard identifier (bits 28:18; an extended one is bits 28:0).
+const R0_STD_ID_SHIFT: u32 = 18;
+/// R1: CAN FD format.
+const R1_FDF: u32 = 1 << 21;
+/// R1: bit rate switching.
+const R1_BRS: u32 = 1 << 20;
+/// R1: shift and mask of the data length code (bits 19:16).
+const R1_DLC_SHIFT: u32 = 16;
+const R1_DLC_MASK: u32 = DLC_MASK as u32;
+/// R1: mask of the RX timestamp (bits 15:0).
+const R1_RXTS_MASK: u32 = 0xFFFF;
 
 /// A classic CAN or CAN FD frame: identifier, data length code (DLC), up to 64 bytes of data and the FD flags.
 #[derive(Clone, Copy)]
@@ -18,13 +51,13 @@ pub struct Frame {
     id: Id,
     dlc: u8,
     flags: u8,
-    data: [u8; 64],
+    data: [u8; FD_MAX_LEN],
 }
 
 impl Frame {
     /// A classic data frame. `None` if `data` is longer than 8 bytes.
     pub fn new(id: impl Into<Id>, data: &[u8]) -> Option<Self> {
-        if data.len() > 8 {
+        if data.len() > CLASSIC_MAX_LEN as usize {
             return None;
         }
         Some(Self::with(id.into(), data.len() as u8, 0, data))
@@ -32,7 +65,7 @@ impl Frame {
 
     /// A classic remote frame requesting `dlc` (0..=8) bytes. `None` if `dlc` is above 8.
     pub fn new_remote(id: impl Into<Id>, dlc: u8) -> Option<Self> {
-        if dlc > 8 {
+        if dlc > CLASSIC_MAX_LEN {
             return None;
         }
         Some(Self::with(id.into(), dlc, RTR, &[]))
@@ -48,7 +81,7 @@ impl Frame {
     }
 
     fn with(id: Id, dlc: u8, flags: u8, data: &[u8]) -> Self {
-        let mut buf = [0; 64];
+        let mut buf = [0; FD_MAX_LEN];
         buf[..data.len()].copy_from_slice(data);
         Self {
             id,
@@ -79,11 +112,7 @@ impl Frame {
         if self.is_remote_frame() {
             return &[];
         }
-        let len = match self.is_fd() {
-            true => FD_LENGTHS[self.dlc as usize & 15],
-            false => self.dlc.min(8),
-        };
-        &self.data[..len as usize]
+        &self.data[..decoded_len(self.dlc, self.is_fd())]
     }
 
     /// `true` for a remote frame (classic CAN only).
@@ -126,15 +155,6 @@ impl Frame {
             frame_type,
             store_tx_event: marker,
         })
-    }
-
-    /// A received `mcan` element as frame.
-    pub(super) fn from_rx<M: rx::AnyMessage>(m: &M) -> Self {
-        let flags = if m.fd_format() { FDF } else { 0 }
-            | if m.bit_rate_switching() { BRS } else { 0 }
-            | if m.is_transmitter_error_passive() { ESI } else { 0 }
-            | if m.is_remote_frame() { RTR } else { 0 };
-        Self::with(m.id(), m.dlc(), flags, m.data())
     }
 }
 
@@ -223,6 +243,114 @@ pub struct Envelope {
     pub ts: u16,
     /// The frame.
     pub frame: Frame,
+}
+
+/// A received frame where the M_CAN stored it: in its RX FIFO element in the message RAM, from
+/// [`CanRx::try_read_with`](super::CanRx::try_read_with) and [`CanRx::read_with`](super::CanRx::read_with).
+///
+/// Nothing is copied until asked for: [`Self::data`] borrows the element, so a frame can go straight to where it is
+/// needed (a USB packet, a queue slot) without passing through a [`Frame`]. The element stays reserved, and the
+/// M_CAN won't write to it, until the closure returns.
+pub struct RxFrame<'a> {
+    header: [u32; RX_HEADER_WORDS],
+    data: &'a [u8],
+}
+
+impl<'a> RxFrame<'a> {
+    /// The frame in the RX element at `element`, with room for `capacity` data bytes.
+    ///
+    /// # Safety
+    /// `element` points to a word-aligned element of `RX_HEADER_BYTES + capacity` bytes that the M_CAN doesn't write
+    /// during `'a` (a FIFO element not yet acknowledged).
+    pub(super) unsafe fn from_element(element: *const u32, capacity: usize) -> Self {
+        // SAFETY: the caller's.
+        let header = core::array::from_fn(|i| unsafe { element.add(i).read_volatile() });
+        let mut frame = Self { header, data: &[] };
+        let len = match frame.is_remote_frame() {
+            true => 0,
+            false => decoded_len(frame.dlc(), frame.is_fd()).min(capacity),
+        };
+        // SAFETY: the caller's; `len` <= `capacity`.
+        frame.data = unsafe { core::slice::from_raw_parts(element.cast::<u8>().add(RX_HEADER_BYTES), len) };
+        frame
+    }
+
+    /// The identifier.
+    pub fn id(&self) -> Id {
+        let r0 = self.header[R0];
+        match self.is_extended() {
+            // SAFETY: the masks keep the values in range.
+            true => Id::Extended(unsafe { ExtendedId::new_unchecked(r0 & ExtendedId::MAX.as_raw()) }),
+            false => Id::Standard(unsafe {
+                StandardId::new_unchecked((r0 >> R0_STD_ID_SHIFT) as u16 & StandardId::MAX.as_raw())
+            }),
+        }
+    }
+
+    /// `true` for a 29-bit identifier.
+    pub fn is_extended(&self) -> bool {
+        self.header[R0] & R0_XTD != 0
+    }
+
+    /// The data length code (0..=15) as received; see [`Frame::dlc`].
+    pub fn dlc(&self) -> u8 {
+        ((self.header[R1] >> R1_DLC_SHIFT) & R1_DLC_MASK) as u8
+    }
+
+    /// The payload, borrowed from the message RAM: [`Self::dlc`] decoded to a length. Empty for a remote frame.
+    pub fn data(&self) -> &'a [u8] {
+        self.data
+    }
+
+    /// `true` for a remote frame (classic CAN only).
+    pub fn is_remote_frame(&self) -> bool {
+        self.header[R0] & R0_RTR != 0
+    }
+
+    /// `true` for a CAN FD frame.
+    pub fn is_fd(&self) -> bool {
+        self.header[R1] & R1_FDF != 0
+    }
+
+    /// `true` if the data phase used the data bit rate.
+    pub fn bit_rate_switching(&self) -> bool {
+        self.header[R1] & R1_BRS != 0
+    }
+
+    /// The error state indicator: `true` if the transmitter was error passive.
+    pub fn error_state_indicator(&self) -> bool {
+        self.header[R0] & R0_ESI != 0
+    }
+
+    /// The timestamp counter at the frame's start of frame; see [`Envelope::ts`].
+    pub fn ts(&self) -> u16 {
+        (self.header[R1] & R1_RXTS_MASK) as u16
+    }
+
+    /// The frame, copied.
+    pub fn to_frame(&self) -> Frame {
+        let flags = if self.is_fd() { FDF } else { 0 }
+            | if self.bit_rate_switching() { BRS } else { 0 }
+            | if self.error_state_indicator() { ESI } else { 0 }
+            | if self.is_remote_frame() { RTR } else { 0 };
+        Frame::with(self.id(), self.dlc(), flags, self.data)
+    }
+
+    /// The frame and its timestamp, copied: what [`CanRx::try_read`](super::CanRx::try_read) returns.
+    pub fn to_envelope(&self) -> Envelope {
+        Envelope {
+            ts: self.ts(),
+            frame: self.to_frame(),
+        }
+    }
+}
+
+/// The payload length of a data length code.
+fn decoded_len(dlc: u8, fd: bool) -> usize {
+    match fd {
+        true => FD_LENGTHS[(dlc & DLC_MASK) as usize] as usize,
+        false => dlc.min(CLASSIC_MAX_LEN) as usize,
+    }
 }
 
 /// What the M_CAN stores in the transmit event FIFO once a frame written with a marker

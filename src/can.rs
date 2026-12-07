@@ -80,7 +80,7 @@ pub use driver::{
     DATA_PRESCALER_MAX_TDC, DataPhase, DefaultCapacities, ErrorCounters, Errors, MessageRam, NOMINAL_LIMITS,
     OperatingMode, Parts, Properties, ProtocolError, ProtocolErrors, Tdc, TxOrder, TxOutcome, WriteError,
 };
-pub use frame::{Envelope, ExtendedId, Frame, Id, StandardId, TxEvent};
+pub use frame::{Envelope, ExtendedId, Frame, Id, RxFrame, StandardId, TxEvent};
 pub use mcan::filter::{Action, ExtFilter, Filter};
 
 use crate::gpio::{AfConfig, AnyPin, Pin, SealedPin as _};
