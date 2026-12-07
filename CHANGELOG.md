@@ -2,10 +2,13 @@
 
 ## [Unreleased]
 
+## v0.1.1 - 2026-12-07
+
 * CAN: receive a frame where it lies in the message RAM, without copying it first: `CanRx::try_read_with` and
   `read_with` lend it to a closure as `RxFrame` (`data()` borrows the FIFO element); `CanRx::poll_ready` / `ready`
   wait for a frame without taking it. `try_read` and `read` are built on them: they read only the header and the
   received bytes from the message RAM, not the whole element.
+* Examples: `blinky` (the GPIO driver) replaces `blinky_pac`.
 
 ## v0.1.0 - 2026-12-05
 
