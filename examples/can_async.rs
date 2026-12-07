@@ -289,14 +289,8 @@ async fn main(_spawner: Spawner) {
     for regs in [pac::CAN0, pac::CAN1] {
         let (n, d) = (regs.nbtp().read(), regs.dbtp().read());
         info!("6. NBTP {=u32:#010x} DBTP {=u32:#010x}", n.0, d.0);
-        assert!(
-            (n.nbrp(), n.ntseg1(), n.ntseg2(), n.nsjw()) == (6, 11, 3, 3),
-            "6. NBTP"
-        );
-        assert!(
-            (d.dbrp(), d.dtseg1(), d.dtseg2(), d.dsjw()) == (2, 7, 3, 1),
-            "6. DBTP"
-        );
+        assert!((n.nbrp(), n.ntseg1(), n.ntseg2(), n.nsjw()) == (6, 11, 3, 3), "6. NBTP");
+        assert!((d.dbrp(), d.dtseg1(), d.dtseg2(), d.dsjw()) == (2, 7, 3, 1), "6. DBTP");
     }
     Timer::after_millis(1).await;
     burst("6. CAN0 -> CAN1", &mut can0, &mut can1).await;
@@ -331,7 +325,10 @@ async fn main(_spawner: Spawner) {
     let errors = can0.properties().take_errors();
     info!("7. one-shot, unacknowledged: counters {}, errors {}", counters, errors);
     assert!(counters.tx == 8, "7. TEC: one attempt");
-    assert!(errors.nominal_phase().contains(ProtocolError::Ack), "7. no acknowledge error");
+    assert!(
+        errors.nominal_phase().contains(ProtocolError::Ack),
+        "7. no acknowledge error"
+    );
     {
         let mut events = can0.split().tx_events;
         let o = events.try_read_outcome();
@@ -389,7 +386,9 @@ async fn main(_spawner: Spawner) {
         // Frame 10 is being sent: it ends its attempt (failing) after 11 and 12 are already out of the queue.
         let mut seen = [false; 3];
         for _ in 10..13 {
-            let o = with_timeout(Duration::from_millis(10), events.read_outcome()).await.ok();
+            let o = with_timeout(Duration::from_millis(10), events.read_outcome())
+                .await
+                .ok();
             info!("8. outcome {}", o);
             let Some(TxOutcome::Unsent { marker: m @ 10..13 }) = o else {
                 panic!("8. outcome {}", o);
@@ -439,7 +438,10 @@ async fn main(_spawner: Spawner) {
         tx.write_marked(&frame(1), 20).await.unwrap();
         let t0 = Instant::now();
         while props.bus_state() != BusState::BusOff {
-            if with_timeout(Duration::from_millis(200), props.wait_errors()).await.is_err() {
+            if with_timeout(Duration::from_millis(200), props.wait_errors())
+                .await
+                .is_err()
+            {
                 panic!(
                     "9. no bus-off (state {}, counters {})",
                     props.bus_state(),
@@ -452,7 +454,9 @@ async fn main(_spawner: Spawner) {
         tx.cancel_all();
         let mut seen = [false; 2];
         for _ in 20..22 {
-            let o = with_timeout(Duration::from_millis(10), events.read_outcome()).await.ok();
+            let o = with_timeout(Duration::from_millis(10), events.read_outcome())
+                .await
+                .ok();
             let Some(TxOutcome::Unsent { marker: m @ 20..22 }) = o else {
                 panic!("9. outcome {}", o);
             };
@@ -463,7 +467,10 @@ async fn main(_spawner: Spawner) {
         props.recover();
         let t0 = Instant::now();
         while props.bus_state() != BusState::ErrorActive {
-            if with_timeout(Duration::from_millis(100), props.wait_errors()).await.is_err() {
+            if with_timeout(Duration::from_millis(100), props.wait_errors())
+                .await
+                .is_err()
+            {
                 panic!("9. no recovery (state {})", props.bus_state());
             }
         }

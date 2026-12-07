@@ -175,10 +175,13 @@ const fn clock_source(freqs: &clocks::Frequencies, select: ClockSelect) -> Resul
 
 // The selection rules, checked at compile time.
 const _: () = {
-    use clocks::{ClkIn, ClockConfig, PllSource};
     use ClockSelect::*;
+    use clocks::{ClkIn, ClockConfig, PllSource};
     const fn check(xtal: u32, sys_pll: u32, select: ClockSelect) -> Result<ClockSource, ClockError> {
-        check_clocks(&ClockConfig::pll(PllSource::ClkIn(ClkIn::Crystal(xtal)), sys_pll), select)
+        check_clocks(
+            &ClockConfig::pll(PllSource::ClkIn(ClkIn::Crystal(xtal)), sys_pll),
+            select,
+        )
     }
     const fn is(r: Result<ClockSource, ClockError>, want: Result<ClockSource, ClockError>) -> bool {
         match (r, want) {
@@ -200,12 +203,24 @@ const _: () = {
     // The board: 12 MHz crystal, 180 MHz.
     core::assert!(is(check(12 * MHZ, 180 * MHZ, Auto), Ok(ClockSource::UsbPll)));
     core::assert!(is(check(12 * MHZ, 180 * MHZ, UsbPll), Ok(ClockSource::UsbPll)));
-    core::assert!(is(check(12 * MHZ, 180 * MHZ, SystemPll), Err(ClockError::SystemPllNot48MHzMultiple)));
-    core::assert!(is(check(12 * MHZ, 144 * MHZ, SystemPll), Ok(ClockSource::SystemPll { div: 3 })));
+    core::assert!(is(
+        check(12 * MHZ, 180 * MHZ, SystemPll),
+        Err(ClockError::SystemPllNot48MHzMultiple)
+    ));
+    core::assert!(is(
+        check(12 * MHZ, 144 * MHZ, SystemPll),
+        Ok(ClockSource::SystemPll { div: 3 })
+    ));
     // 25 MHz: no USB PLL setting.
-    core::assert!(is(check(25 * MHZ, 144 * MHZ, Auto), Ok(ClockSource::SystemPll { div: 3 })));
+    core::assert!(is(
+        check(25 * MHZ, 144 * MHZ, Auto),
+        Ok(ClockSource::SystemPll { div: 3 })
+    ));
     // 96 MHz needs post-divider P = 2, which the system PLL avoids (erratum PLL.1): not a valid clock config.
-    core::assert!(is(check(25 * MHZ, 96 * MHZ, Auto), Err(ClockError::Clocks(clocks::ClockError::PllNoExactSetting))));
+    core::assert!(is(
+        check(25 * MHZ, 96 * MHZ, Auto),
+        Err(ClockError::Clocks(clocks::ClockError::PllNoExactSetting))
+    ));
     core::assert!(is(check(25 * MHZ, 144 * MHZ, UsbPll), Err(ClockError::UsbPllNo48MHz)));
     core::assert!(is(check(25 * MHZ, 180 * MHZ, Auto), Err(ClockError::No48MHz)));
     core::assert!(is(check(25 * MHZ, 48 * MHZ, Auto), Err(ClockError::SystemClockTooLow)));
