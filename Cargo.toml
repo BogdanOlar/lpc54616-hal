@@ -136,7 +136,7 @@ opt-level = "s"
 # The examples run on the Waveshare USB-CAN-FD-B (LPC54616J512BD100): `cargo run --release --example <name>`.
 
 [[example]]
-name = "blinky_pac"
+name = "blinky"
 
 [[example]]
 name = "embassy_blinky"

@@ -52,7 +52,7 @@ Releases: `CHANGELOG.md` (`[Unreleased]` on top), package `include` list in `Car
 | `lpc54616-boot.x` | **the boot header, built by the linker**: vector checksum + ECRP = 0xFFFFFFFF (see "Boot and memory") |
 | `build.rs` | **chip selection** (the `CHIPS` table: exactly one chip feature; cfgs `pins_180` = TFBGA180 pins, also on the LQFP208, `pins_208` = the LQFP208's extra pins, `flexcomm9`; `sram-all` refused on the J256); `lpc54616-boot.x` always on the link path (also for dependents); `memory.x` on the **examples'** link path, and on dependents' only with feature `memory-x`. `-Tlink.x -Tdefmt.x --nmagic` for examples only. |
 | `.cargo/config.toml` | target thumbv7em-none-eabihf, runner `probe-rs run --chip LPC54616J512BD100` (no post-processing) |
-| `examples/blinky_pac.rs` | boot-path check: PWR LED blink with raw PAC writes + defmt-rtt (its own LED code, no drivers) |
+| `examples/blinky.rs` | PWR LED blink with `gpio::Output` (through `pwr_led!`), blocking, defmt-rtt; no features needed. Examples use the HAL's drivers, not raw PAC writes; the self-tests read registers to check a driver, and write them only where a test can't be set up otherwise. |
 | `examples/common/mod.rs` | `pwr_led!(p)`: the PWR LED via `gpio::Output` (keeps the 9 other LED lines and PIO1_5/6 low) |
 | `examples/embassy_blinky.rs` | any `time-driver-*`: a 500 ms timer measured by the driver and by the DWT cycle counter |
 | `examples/time_driver_wrap.rs` | `time-driver-ctimer4`: timers across the half-lap and wrap, `now()` monotonic |
@@ -113,7 +113,7 @@ Planned: a `testsuite/` workspace member with `embedded-test` on-device tests.
     turns on cortex-m-rt's **`set-vtor`** and **`set-sp`**, so `Reset` points VTOR there first.
   - Guard: with `rt`, the HAL has a `#[used]` static pointing at `__lpc54616_boot_header`, so a `memory.x` without
     `INCLUDE lpc54616-boot.x` fails to link (`undefined symbol: __lpc54616_boot_header`; tested).
-  - Checked on `blinky_pac`: header words 0..6 equal the real table's, words 0..7 sum to 0, ECRP 0xFFFFFFFF, rest 0;
+  - Checked on the first boot image: header words 0..6 equal the real table's, words 0..7 sum to 0, ECRP 0xFFFFFFFF, rest 0;
     `Reset` sets MSP = 0x20010000 and VTOR = 0x200; after a plain `probe-rs reset` (boot ROM path) VTOR = `0x200`.
   - probe-rs's `lpc5460x_512` flash algorithm computes the checksum itself when it programs page 0 (`ProgramPage`
     sums words 0..6 and stores the negation at 0x1C), as the UM says "tool vendors" do. Neither the algorithm nor
@@ -208,7 +208,7 @@ Details:
 
 | # | Driver | References | Status |
 |---|---|---|---|
-| 1 | Boot path | `examples/blinky_pac.rs` | done, tested on the board |
+| 1 | Boot path | `examples/blinky.rs` | done, tested on the board |
 | 2 | **clocks** (`init(Config)`) | SDK `fsl_clock.c`/`fsl_power.c` | done, 180 MHz tested on the board (see "Clocks") |
 | 3 | **gpio** (+ `iocon` pin config) | embassy-nxp `src/gpio/lpc55.rs` | done, tested on the board (see "GPIO") |
 | 4 | **time driver** | embassy-nxp `src/time_driver/*.rs` | CTIMER done, tested on the board; RIT to do (see "Time driver") |

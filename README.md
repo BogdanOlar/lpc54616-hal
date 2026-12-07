@@ -75,7 +75,7 @@ The examples target the Waveshare USB-CAN-FD-B board (LPC54616J512BD100, 12 MHz 
 [probe-rs](https://probe.rs) (`.cargo/config.toml` in the repository):
 
 ```sh
-cargo run --release --example blinky_pac
+cargo run --release --example blinky
 cargo run --release --example gpio_test
 cargo run --release --example embassy_blinky --features embassy,time-driver-ctimer0
 cargo run --release --example clocks_pll --features embassy,time-driver-ctimer4
