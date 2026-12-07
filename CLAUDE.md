@@ -52,8 +52,7 @@ Releases: `CHANGELOG.md` (`[Unreleased]` on top), package `include` list in `Car
 | `lpc54616-boot.x` | **the boot header, built by the linker**: vector checksum + ECRP = 0xFFFFFFFF (see "Boot and memory") |
 | `build.rs` | **chip selection** (the `CHIPS` table: exactly one chip feature; cfgs `pins_180` = TFBGA180 pins, also on the LQFP208, `pins_208` = the LQFP208's extra pins, `flexcomm9`; `sram-all` refused on the J256); `lpc54616-boot.x` always on the link path (also for dependents); `memory.x` on the **examples'** link path, and on dependents' only with feature `memory-x`. `-Tlink.x -Tdefmt.x --nmagic` for examples only. |
 | `.cargo/config.toml` | target thumbv7em-none-eabihf, runner `probe-rs run --chip LPC54616J512BD100` (no post-processing) |
-| `examples/blinky.rs` | PWR LED blink with `gpio::Output` (through `pwr_led!`), blocking, defmt-rtt; no features needed. Examples use the HAL's drivers, not raw PAC writes; the self-tests read registers to check a driver, and write them only where a test can't be set up otherwise. |
-| `examples/common/mod.rs` | `pwr_led!(p)`: the PWR LED via `gpio::Output` (keeps the 9 other LED lines and PIO1_5/6 low) |
+| `examples/blinky.rs` | PWR LED blink with `gpio::Output`, blocking, defmt-rtt; no features needed. Examples use the HAL's drivers, not raw PAC writes; the self-tests read registers to check a driver, and write them only where a test can't be set up otherwise. |
 | `examples/embassy_blinky.rs` | any `time-driver-*`: a 500 ms timer measured by the driver and by the DWT cycle counter |
 | `examples/time_driver_wrap.rs` | `time-driver-ctimer4`: timers across the half-lap and wrap, `now()` monotonic |
 | `examples/clocks_pll.rs` | 12 MHz crystal -> 180 MHz, DWT against the time driver; compile-time `validate()` |
@@ -152,8 +151,8 @@ The examples run on it:
 | Function | Pins / facts |
 |---|---|
 | Crystal | 12 MHz on XTALIN/XTALOUT (SYSOSC, FREQRANGE 1–20 MHz) |
-| LEDs | four, each a red and a blue LED in anti-parallel between two GPIOs: A high and B low = red, A low and B high = blue, both low = off. PWR: A PIO1_12, B PIO1_26; CAN1: A PIO1_24, B PIO0_7; CAN2: A PIO0_8 (also SWO, so no SWO trace), B PIO1_29; SYS: A PIO1_22, B PIO1_23. The examples light PWR red and hold all the other LED pins low. |
-| PIO1_5, PIO1_6 | not LEDs, use unknown; the examples drive them low |
+| LEDs | four, each a red and a blue LED in anti-parallel between two GPIOs: A high and B low = red, A low and B high = blue, both low = off. PWR: A PIO1_12, B PIO1_26; CAN1: A PIO1_24, B PIO0_7; CAN2: A PIO0_8 (also SWO, so no SWO trace), B PIO1_29; SYS: A PIO1_22, B PIO1_23. The examples light PWR red with two `Output`s (PIO1_12, PIO1_26 low); the other LEDs' pins keep their reset pull-ups (both high = off; not yet checked on the board). |
+| PIO1_5, PIO1_6 | not LEDs, use unknown; the examples leave them alone |
 | Bare legs | PIO0_29, PIO0_30 (FLEXCOMM0 RXD/TXD), used by `gpio_test` |
 | CAN "CAN1" | M_CAN0: TD PIO1_2, RD PIO1_3 (TJA1042, STB tied low) |
 | CAN "CAN2" | M_CAN1: TD PIO0_1, RD PIO0_0 |
@@ -240,7 +239,7 @@ Details:
   reset: FILTEROFF = 1).
 - **Board test:** `gpio_test` ends "all passed" (PIO0_29 IOCON reads `0x360` at reset; pulls incl. repeater,
   push-pull against a pull-down, open-drain both ways, Flex latch vs direction, filter bit, reset on drop, AnyPin).
-  `embassy_blinky` through `pwr_led!`: DIR0 = `0x180`, DIR1 = `0x25C01060` (exactly the 8 LED pins and PIO1_5/6).
+  `embassy_blinky` (then driving all 8 LED pins and PIO1_5/6): DIR0 = `0x180`, DIR1 = `0x25C01060`.
 - **Pin functions for drivers** (`pub(crate)`, on `SealedPin`): `set_as_af(Func::AltN, AfConfig { pull, slew,
   open_drain, invert, glitch_filter })` writes the whole IOCON word (digital mode; fields the pin type lacks are
   skipped; type I pads stay in GPIO pad mode, I2CSLEW = 1, until the I2C driver needs I2C mode).

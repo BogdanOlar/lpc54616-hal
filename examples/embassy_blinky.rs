@@ -6,12 +6,11 @@
 #![no_std]
 #![no_main]
 
-mod common;
-
 use cortex_m::peripheral::DWT;
 use defmt::info;
 use embassy_executor::Spawner;
 use embassy_time::{Instant, Timer};
+use lpc54616_hal::gpio::{Level, Output};
 use {defmt_rtt as _, panic_probe as _};
 
 defmt::timestamp!("{=u64:us}", Instant::now().as_micros());
@@ -19,7 +18,9 @@ defmt::timestamp!("{=u64:us}", Instant::now().as_micros());
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
     let p = lpc54616_hal::init(Default::default());
-    let mut led = pwr_led!(p);
+    // PWR LED: a red and a blue LED in anti-parallel between PIO1_12 and PIO1_26; PIO1_12 high with PIO1_26 low = red.
+    let mut led = Output::new(p.PIO1_12, Level::Low);
+    let _pwr_blue = Output::new(p.PIO1_26, Level::Low);
 
     let mut cp = cortex_m::Peripherals::take().unwrap();
     cp.DCB.enable_trace();

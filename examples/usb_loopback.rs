@@ -17,8 +17,6 @@
 #![no_std]
 #![no_main]
 
-mod common;
-
 use defmt::info;
 use embassy_executor::Spawner;
 use embassy_futures::join::join4;

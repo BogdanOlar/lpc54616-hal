@@ -11,12 +11,11 @@
 #![no_std]
 #![no_main]
 
-mod common;
-
 use cortex_m_rt::entry;
 use defmt::{info, panic};
 use lpc54616_hal::can::{self, mcan};
 use lpc54616_hal::clocks::{ClkIn, ClockConfig, PllSource};
+use lpc54616_hal::gpio::{Level, Output};
 use lpc54616_hal::pac;
 use mcan::bus::{Can, CanConfigurable};
 use mcan::config::{BitTiming, Mode};
@@ -56,7 +55,9 @@ fn main() -> ! {
     let mut config = lpc54616_hal::Config::default();
     config.clocks = CLOCKS;
     let p = lpc54616_hal::init(config);
-    let mut led = pwr_led!(p);
+    // PWR LED: a red and a blue LED in anti-parallel between PIO1_12 and PIO1_26; PIO1_12 high with PIO1_26 low = red.
+    let mut led = Output::new(p.PIO1_12, Level::Low);
+    let _pwr_blue = Output::new(p.PIO1_26, Level::Low);
 
     let ram0 = cortex_m::singleton!(: SharedMemory<Capacities> = SharedMemory::new()).unwrap();
     let ram1 = cortex_m::singleton!(: SharedMemory<Capacities> = SharedMemory::new()).unwrap();
