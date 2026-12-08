@@ -2,10 +2,14 @@
 
 ## [Unreleased]
 
-* PWM on the SCTimer (`pwm` module): `SctPwm` (one period, from the AHB clock with a prescaler, or
+* PWM on the SCTimer (`pwm` module): `Pwm` (one period, from the AHB clock with a prescaler, or
   `Config::for_frequency`) hands out up to 8 `Channel`s on any of the 10 SCT outputs, with glitch-free 0 % and
-  100 %, duty changes at the next period (`SctPwm::wait_for_period` to switch a GPIO in step), and
-  `embedded_hal::pwm::SetDutyCycle`. Example `pwm_led`: the PWR LED breathes in both colours.
+  100 %, duty changes at the next period, and `embedded_hal::pwm::SetDutyCycle`. Blocking (`Pwm::new_blocking`)
+  or async (`Pwm::new` + `pwm::InterruptHandler` on `SCT0`). To switch a GPIO in step with a duty change, wait
+  for the next period: `blocking_wait_for_period`, or `wait_for_period().await` in async mode. `update_together`
+  makes several channels' new duty cycles start in the same period. Examples: `pwm_led`, an LED breathes;
+  `pwm_leds`, a two-colour LED breathes in both colours, switching its GPIO in step with the PWM
+  (`blocking_wait_for_period`).
 * Examples: `usb_loopback` has a sink (`0x02`) and a source (`0x83`) for throughput, each in its own task;
   `scripts/usb_loopback.py stream` measures them.
 

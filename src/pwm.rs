@@ -1,10 +1,10 @@
 //! PWM on the SCTimer/PWM (`SCT0`): one period for every output, a duty cycle per output.
 //!
 //! ```rust,ignore
-//! use lpc54616_hal::pwm::{self, SctPwm};
+//! use lpc54616_hal::pwm::{self, Pwm};
 //!
 //! // 180 MHz AHB clock / (8 + 1) = 20 MHz counter, / 1000 ticks = 20 kHz PWM, duty in 0..=1000.
-//! let pwm = SctPwm::new(p.SCT0, pwm::Config { prescaler: 8, period: 1000 });
+//! let pwm = Pwm::new_blocking(p.SCT0, pwm::Config { prescaler: 8, period: 1000 });
 //! let mut led = pwm.channel(p.PIO1_26, 0);
 //! led.set_duty(250); // high 25 % of the time
 //! ```
@@ -25,14 +25,21 @@
 //!
 //! Because of that delay, a GPIO changed together with a duty cycle changes up to one period earlier. Where the two
 //! must switch together (an LED in anti-parallel between a GPIO and a PWM pin, whose colour the GPIO picks), set the
-//! duty, call [`SctPwm::wait_for_period`], then change the GPIO.
+//! duty, wait for the next period, then change the GPIO: [`Pwm::blocking_wait_for_period`] spins, and with the
+//! `embassy` feature, an [`Pwm`] made with [`new`](Pwm::new) also has the async
+//! [`wait_for_period`](Pwm::wait_for_period), woken by the `SCT0` interrupt (bind it to [`InterruptHandler`]).
+//!
+//! Duty cycles of several channels set one after the other may straddle a period start, so that one changes a period
+//! before the others. [`Pwm::update_together`] holds back the reloads while it runs: everything set in it starts
+//! with the same period.
 //!
 //! Creating or dropping a channel halts the counter for a few cycles (the SCT only accepts writes to its match and
 //! output registers while halted), stretching the other channels' current period by that much.
 
 #![macro_use]
 
-use core::sync::atomic::{AtomicU16, Ordering::Relaxed};
+use core::marker::PhantomData;
+use core::sync::atomic::{AtomicU16, AtomicU32, Ordering::Relaxed};
 
 use embassy_hal_internal::Peri;
 
@@ -41,7 +48,7 @@ use crate::pac::iocon::vals::Func;
 use crate::pac::sct::vals::{Bidir, Clkmode, Combmode, Conflict, Hevent, Stateld, Unify};
 use crate::pac::sct::{Sct, regs};
 use crate::pac::{SCT0, SYSCON};
-use crate::{clocks, peripherals};
+use crate::{Blocking, Mode, clocks, peripherals};
 
 /// Match register (and event) marking the period's first count.
 const START: usize = 1;
@@ -80,11 +87,21 @@ impl Config {
     }
 }
 
-/// The SCTimer as a PWM generator: owns `SCT0` and its counter; hands out [`Channel`]s.
+/// The SCTimer as a PWM generator, in blocking ([`Blocking`]) or async ([`Async`](crate::Async)) mode: owns `SCT0`
+/// and its counter; hands out [`Channel`]s.
+///
+/// The mode only matters for waiting for a period start: async mode adds
+/// [`wait_for_period`](Self::wait_for_period).
 ///
 /// Dropping it halts the counter and gates the SCT's clock (its channels, which borrow it, are gone by then).
-pub struct SctPwm<'d> {
+pub struct Pwm<'d, M: Mode> {
     _sct: Peri<'d, peripherals::SCT0>,
+    shared: Shared,
+    _mode: PhantomData<M>,
+}
+
+/// What the channels share with their [`Pwm`].
+struct Shared {
     period: u32,
     /// Match registers in use by channels (bit i = match i).
     matches: AtomicU16,
@@ -92,11 +109,70 @@ pub struct SctPwm<'d> {
     outputs: AtomicU16,
 }
 
-impl<'d> SctPwm<'d> {
-    /// Clocks and resets the SCT, sets up the counter (see the module docs) and starts it, with no outputs yet.
+/// Period starts seen while someone waited for one (wraps): a wait ends when it changes. See [`arm_period`].
+static PERIODS: AtomicU32 = AtomicU32::new(0);
+
+/// Tasks waiting in [`Pwm::wait_for_period`]. More than 4 at once is fine: registering a fifth wakes the others,
+/// which register again.
+#[cfg(feature = "embassy")]
+static WAKERS: critical_section::Mutex<core::cell::RefCell<embassy_sync::waitqueue::MultiWakerRegistration<4>>> =
+    critical_section::Mutex::new(core::cell::RefCell::new(
+        embassy_sync::waitqueue::MultiWakerRegistration::new(),
+    ));
+
+impl<'d> Pwm<'d, Blocking> {
+    /// Clocks and resets the SCT, sets up the counter (see the module docs) and starts it, with no outputs yet. No
+    /// interrupts: [`blocking_wait_for_period`](Self::blocking_wait_for_period) polls the SCT.
     ///
     /// Panics if `config.period` is 0.
-    pub fn new(sct: Peri<'d, peripherals::SCT0>, config: Config) -> Self {
+    pub fn new_blocking(sct: Peri<'d, peripherals::SCT0>, config: Config) -> Self {
+        Self::new_inner(sct, config)
+    }
+}
+
+#[cfg(feature = "embassy")]
+impl<'d> Pwm<'d, crate::Async> {
+    /// As [`new_blocking`](Pwm::new_blocking), plus the async [`wait_for_period`](Self::wait_for_period), woken by
+    /// the `SCT0` interrupt, which `_irq` proves bound to [`InterruptHandler`].
+    ///
+    /// Panics if `config.period` is 0.
+    pub fn new(
+        sct: Peri<'d, peripherals::SCT0>,
+        _irq: impl crate::interrupt::typelevel::Binding<crate::interrupt::typelevel::SCT0, InterruptHandler> + 'd,
+        config: Config,
+    ) -> Self {
+        use crate::interrupt::typelevel::{Interrupt as _, SCT0};
+        let pwm = Self::new_inner(sct, config);
+        SCT0::unpend();
+        // SAFETY: the handler only touches the SCT's EVEN/EVFLAG and this module's statics; the drop disables the
+        // interrupt before the SCT's clock goes off.
+        unsafe { SCT0::enable() };
+        pwm
+    }
+
+    /// Waits until the next period starts: duty cycles set before then are in effect afterwards. The async
+    /// [`blocking_wait_for_period`](Self::blocking_wait_for_period), which ends sooner after the period start: the
+    /// interrupt and the task wake-up take a few microseconds (up to 643 CPU cycles at 180 MHz, tested on an
+    /// LPC54616J512BD100, against 165 for the blocking wait).
+    ///
+    /// Any number of tasks may wait at once; cancel-safe.
+    pub async fn wait_for_period(&self) {
+        let mut start = None;
+        core::future::poll_fn(|cx| {
+            let start = *start.get_or_insert_with(arm_period);
+            critical_section::with(|cs| WAKERS.borrow_ref_mut(cs).register(cx.waker()));
+            if PERIODS.load(Relaxed) != start {
+                core::task::Poll::Ready(())
+            } else {
+                core::task::Poll::Pending
+            }
+        })
+        .await
+    }
+}
+
+impl<'d, M: Mode> Pwm<'d, M> {
+    fn new_inner(sct: Peri<'d, peripherals::SCT0>, config: Config) -> Self {
         assert!(config.period > 0, "PWM period must be at least 1 tick");
         SYSCON.ahbclkctrlset1().write(|w| w.set_sct0(true));
         SYSCON.presetctrlset1().write(|w| w.set_sct0_rst(true));
@@ -132,47 +208,78 @@ impl<'d> SctPwm<'d> {
 
         Self {
             _sct: sct,
-            period: config.period,
-            matches: AtomicU16::new(0),
-            outputs: AtomicU16::new(0),
+            shared: Shared {
+                period: config.period,
+                matches: AtomicU16::new(0),
+                outputs: AtomicU16::new(0),
+            },
+            _mode: PhantomData,
         }
     }
 
     /// Counter ticks per period: the largest duty cycle (always high).
     pub fn max_duty(&self) -> u32 {
-        self.period
+        self.shared.period
     }
 
     /// Blocks until the next period starts: duty cycles set before then are in effect afterwards. For changing
     /// something else in step with a duty cycle, e.g. a GPIO that, with the PWM pin, picks an LED's colour.
     ///
-    /// Returns within a few CPU cycles of the period's start; waits up to one full period.
-    pub fn wait_for_period(&self) {
+    /// Returns within about 1 us of the period's start (up to 165 CPU cycles at 180 MHz, tested on an
+    /// LPC54616J512BD100); waits up to one full period. Works in both modes, alongside async waits, and in critical
+    /// sections and interrupt handlers: it polls the SCT, no interrupt needed.
+    ///
+    /// It spins for up to one full period, though, which can be long (up to hours with a large period and
+    /// prescaler). In async code that blocks the executor for that long: use
+    /// [`wait_for_period`](Self::wait_for_period) there unless periods are short. In a critical section or an
+    /// interrupt handler it also holds off other interrupts that long, so keep it to short periods there.
+    pub fn blocking_wait_for_period(&self) {
+        let start = arm_period();
+        while PERIODS.load(Relaxed) == start {
+            service_period();
+        }
+    }
+
+    /// Runs `f` with the match reloads held back (`CONFIG.NORELOAD_L`), so that every duty cycle set in it starts
+    /// with the same period: the first that begins after `f` returns. Without it, duty cycles set one after the
+    /// other can straddle a period start.
+    ///
+    /// Keep `f` short: while it runs, no duty cycle changes (a period start during `f` keeps the old duty cycles for
+    /// one more period). Nests.
+    pub fn update_together<R>(&self, f: impl FnOnce() -> R) -> R {
         let r = regs();
-        // EVFLAG is write-1-to-clear (PAC WARNING): clear only the start event's flag.
-        r.evflag().write(|w| w.set_flag(START, true));
-        while !r.evflag().read().flag(START) {}
+        let held = critical_section::with(|_| {
+            let held = r.config().read().noreload_l();
+            r.config().modify(|w| w.set_noreload_l(true));
+            held
+        });
+        let result = f();
+        if !held {
+            critical_section::with(|_| r.config().modify(|w| w.set_noreload_l(false)));
+        }
+        result
     }
 
     /// A channel on `pin`'s SCT output, starting at `duty` (0..=[`max_duty`](Self::max_duty), clamped).
     ///
     /// Panics if `pin`'s output is already in use by another channel, or if 8 channels exist.
     pub fn channel<'a>(&'a self, pin: Peri<'a, impl OutputPin>, duty: u32) -> Channel<'a> {
+        let shared = &self.shared;
         let output = pin.output();
         let func = pin.func();
         let pin: Peri<'a, AnyPin> = pin.into();
 
         let slot = critical_section::with(|_| {
-            let outputs = self.outputs.load(Relaxed);
+            let outputs = shared.outputs.load(Relaxed);
             assert!(outputs & (1 << output) == 0, "SCT output already in use");
-            let free = CHANNEL_MATCHES & !self.matches.load(Relaxed);
+            let free = CHANNEL_MATCHES & !shared.matches.load(Relaxed);
             assert!(free != 0, "all 8 SCT PWM channels in use");
             let slot = free.trailing_zeros() as usize;
-            self.matches.fetch_or(1 << slot, Relaxed);
-            self.outputs.fetch_or(1 << output, Relaxed);
+            shared.matches.fetch_or(1 << slot, Relaxed);
+            shared.outputs.fetch_or(1 << output, Relaxed);
 
             let r = regs();
-            let clear = clear_match(self.period, duty);
+            let clear = clear_match(shared.period, duty);
             halted(r, || {
                 r.match_(slot).write_value(regs::Match(clear));
                 r.matchrel(slot).write_value(regs::Matchrel(clear));
@@ -189,28 +296,34 @@ impl<'d> SctPwm<'d> {
         pin.set_as_af(func, AfConfig::DEFAULT);
 
         Channel {
-            pwm: self,
+            pwm: shared,
             pin,
             output,
             slot,
-            duty: duty.min(self.period),
+            duty: duty.min(shared.period),
         }
     }
 }
 
-impl Drop for SctPwm<'_> {
+impl<M: Mode> Drop for Pwm<'_, M> {
     fn drop(&mut self) {
+        // Async mode's interrupt, before the clock goes off (no-op in blocking mode, where nothing enabled it).
+        {
+            use crate::interrupt::typelevel::{Interrupt as _, SCT0};
+            SCT0::disable();
+            SCT0::unpend();
+        }
         regs().ctrl().modify(|w| w.set_halt_l(true));
         SYSCON.presetctrlset1().write(|w| w.set_sct0_rst(true));
         SYSCON.ahbclkctrlclr1().write(|w| w.set_sct0(true));
     }
 }
 
-/// One PWM output of an [`SctPwm`]: high for `duty` of every `max_duty` counter ticks.
+/// One PWM output of an [`Pwm`]: high for `duty` of every `max_duty` counter ticks.
 ///
 /// Dropping it stops the output, drives it low and puts the pin back to its reset state.
 pub struct Channel<'a> {
-    pwm: &'a SctPwm<'a>,
+    pwm: &'a Shared,
     pin: Peri<'a, AnyPin>,
     output: usize,
     slot: usize,
@@ -271,6 +384,52 @@ impl embedded_hal::pwm::SetDutyCycle for Channel<'_> {
         self.set_duty(ticks as u32);
         Ok(())
     }
+}
+
+/// Interrupt handler for [`Pwm::wait_for_period`]: bind it to `SCT0` with
+/// [`bind_interrupts!`](crate::bind_interrupts).
+#[cfg(feature = "embassy")]
+pub struct InterruptHandler {
+    _private: (),
+}
+
+#[cfg(feature = "embassy")]
+impl crate::interrupt::typelevel::Handler<crate::interrupt::typelevel::SCT0> for InterruptHandler {
+    unsafe fn on_interrupt() {
+        service_period();
+    }
+}
+
+/// Arms the period-start event for a wait and returns the [`PERIODS`] count the wait ends after.
+///
+/// The event's interrupt enable (EVEN) says that someone waits; [`service_period`] counts the next period start
+/// and clears it again. Only the first waiter clears the event's flag, which is then left over from an older period;
+/// later ones mustn't, or they could clear a period start not yet counted.
+fn arm_period() -> u32 {
+    critical_section::with(|_| {
+        let r = regs();
+        if !r.even().read().ien(START) {
+            // EVFLAG is write-1-to-clear (PAC WARNING): clear only the start event's flag.
+            r.evflag().write(|w| w.set_flag(START, true));
+            r.even().modify(|w| w.set_ien(START, true));
+        }
+        PERIODS.load(Relaxed)
+    })
+}
+
+/// If a wait is armed and a period has started: counts it, disarms, and wakes the async waiters. Run by the
+/// interrupt handler and by blocking waits (which so need no interrupt).
+fn service_period() {
+    critical_section::with(|_cs| {
+        let r = regs();
+        if r.even().read().ien(START) && r.evflag().read().flag(START) {
+            r.evflag().write(|w| w.set_flag(START, true));
+            r.even().modify(|w| w.set_ien(START, false));
+            PERIODS.fetch_add(1, Relaxed);
+            #[cfg(feature = "embassy")]
+            WAKERS.borrow_ref_mut(_cs).wake();
+        }
+    })
 }
 
 #[inline(always)]

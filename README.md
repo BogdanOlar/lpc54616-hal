@@ -17,6 +17,7 @@ Drivers:
 | `can` | CAN FD on both M_CAN instances, built on [`mcan`](https://crates.io/crates/mcan): RX FIFO, TX queue, TX events, filters, bit timings as bit rate or prescaler + segments, one-shot mode, cancellation, error counters and bus-off recovery | yes | yes |
 | `usb` | USB1 high-speed device (480 Mbit/s) for [`embassy-usb`](https://crates.io/crates/embassy-usb), with errata workarounds (USB.15 and others) | | yes (only) |
 | `eeprom` | the on-chip EEPROM, **read-only** | yes | |
+| `pwm` | PWM on the SCTimer: up to 8 channels on any of the 10 SCT outputs, one shared period, glitch-free 0 % and 100 %, duty changes at the next period (several at once with `update_together`), waiting for a period start; `embedded-hal` 1.0 `SetDutyCycle` | yes | yes |
 | time driver | `embassy-time` driver on a CTIMER at 1 MHz: pick one of `time-driver-ctimer0` … `time-driver-ctimer4` | | |
 
 - Every driver but USB has a blocking API, usable without any async runtime. The `embassy` feature adds the async
@@ -37,7 +38,7 @@ let mut led = Output::new(p.PIO1_12, Level::Low);
 led.set_high();
 ```
 
-Not there yet: USART, SPI, I2C (Flexcomm), DMA, pin interrupts, PWM, watchdog.
+Not there yet: USART, SPI, I2C (Flexcomm), DMA, pin interrupts, watchdog.
 
 ## Chips
 
@@ -83,6 +84,8 @@ cargo run --release --example can_loopback
 cargo run --release --example can_async --features defmt,embassy,time-driver-ctimer4
 cargo run --release --example usb_loopback --features defmt,embassy,time-driver-ctimer4
 cargo run --release --example eeprom_read
+cargo run --release --example pwm_led
+cargo run --release --example pwm_leds
 ```
 
 `can_crosswire` needs the board's two CAN ports wired together; `usb_loopback` comes with a host-side test,
