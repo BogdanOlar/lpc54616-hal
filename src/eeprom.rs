@@ -42,7 +42,7 @@ const EEPROM_CLK_MIN_HZ: u32 = 800_000;
 const RPHASE1_NS: u32 = 70;
 const RPHASE2_NS: u32 = 35;
 /// RWSTATE's reset values (UM10912 table 1054), which are also the NXP SDK's defaults: 15 and 8 cycles, enough up
-/// to 214 MHz. Never set below these: they are what has run on the board.
+/// to 214 MHz. Never set below these: they are what has been tested.
 const RPHASE1_MIN_CYCLES: u32 = 15;
 const RPHASE2_MIN_CYCLES: u32 = 8;
 

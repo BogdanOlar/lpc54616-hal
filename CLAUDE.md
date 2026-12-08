@@ -80,6 +80,8 @@ Planned: a `testsuite/` workspace member with `embedded-test` on-device tests.
 - PAC problems are fixed **in the PAC** (`svd/LPC54616.yaml` + `./update.sh`, see its CLAUDE.md), never worked
   around with raw pointers here. Blocks the SVD lacks get added there too, as `POWER` was.
 - One topic per change. Commit messages: short, imperative, often prefixed with the driver (`GPIO: Add Flex pin`).
+- **API docs (`//!`, `///`) describe the chip, not the test board** (its LEDs, crystal, bus power): where a test
+  result matters, say "tested on an LPC54616J512BD100". Board facts go here and in the examples.
 - Keep this file current. Local paths, private notes and anything about specific products built on the HAL go in
   `CLAUDE.local.md`, not here.
 - In `const` contexts use `core::assert!`: the crate-wide `assert!` from `fmt.rs` is defmt's, which isn't const.

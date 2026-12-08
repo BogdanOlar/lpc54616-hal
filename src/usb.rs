@@ -23,12 +23,12 @@
 //! RAM. With [`ClockSelect::Auto`] (the default; [`Config::clock_source`] can force either source), the 48 MHz
 //! comes from, in this order of preference ([`check_clocks`] tells which):
 //! 1. the **USB PLL** from `clk_in`, when it can make exactly 48 MHz from it: 12 MHz (N = 4, M = 64, P = 2, the
-//!    SDK's setting and the one tested on the board), 16, 24, 8 or 19.2 MHz for example, not 10, 20 or 25 MHz
+//!    SDK's setting and the one tested on an LPC54616J512BD100), 16, 24, 8 or 19.2 MHz for example, not 10, 20 or 25 MHz
 //!    (only a 192 MHz CCO works, and N is at most 4);
 //! 2. else the **system PLL** output divided down, when it is a multiple of 48 MHz and runs from `clk_in`: in
 //!    practice **144 MHz** (/ 3), since 96 MHz needs a post-divider the system PLL avoids (erratum PLL.1, see
-//!    [`ClockConfig::validate`](crate::clocks::ClockConfig::validate)). Not tested on hardware: the board's crystal
-//!    always takes the first path.
+//!    [`ClockConfig::validate`](crate::clocks::ClockConfig::validate)). Not tested on hardware (the 12 MHz crystal
+//!    it was tested with takes the first path).
 //!
 //! The FRO can't clock USB1 (UM10912 39.4.5; the 12 MHz FRO isn't precise enough), so [`crate::init`] must have
 //! started `clk_in` ([`ClkIn`](crate::clocks::ClkIn), i.e. the system PLL runs from it), and the system clock must
@@ -49,7 +49,7 @@
 //!
 //! - **USB.1/USB.2** (NBytes miscounted): OUT buffers are always armed with the max packet size and the received
 //!   length is taken as armed − remaining; for IN, NBytes after the transfer is ignored. As in the SDK.
-//! - **USB.15** (the first byte of an IN is zeroed after an OUT of 4 + 16·N bytes; 4 + 8·N on the Waveshare board):
+//! - **USB.15** (the first byte of an IN is zeroed after an OUT of 4 + 16·N bytes; 4 + 8·N seen on an LPC54616J512BD100):
 //!   see [`Usb15Workaround`].
 //! - **USB.3/USB.4** (L2 remote wake-up makes the host see a disconnect): remote wake-up is unsupported.
 //! - **USB.13** (interrupt endpoints reset their toggle to DATA1): interrupt IN endpoints are run as generic (bulk)
@@ -60,7 +60,7 @@
 //!   speed after each bus reset; with full-speed links, bulk endpoints of 512 bytes are invalid.
 //!
 //! Not supported: remote wake-up, LPM (L1), double buffering, isochronous endpoints, VBUS detection (the driver
-//! reports power once, at start: the board is bus-powered).
+//! reports power once, at start, as for a bus-powered device).
 
 #![macro_use]
 
@@ -250,8 +250,8 @@ impl Default for Config {
     }
 }
 
-/// How the driver deals with erratum USB.15: after an OUT transfer of 4 + 16·N bytes (4 + 8·N on the Waveshare
-/// board), the first byte of the next IN transfer the controller sends, on any endpoint, is zeroed. The erratum's
+/// How the driver deals with erratum USB.15: after an OUT transfer of 4 + 16·N bytes (4 + 8·N seen on an
+/// LPC54616J512BD100), the first byte of the next IN transfer the controller sends, on any endpoint, is zeroed. The erratum's
 /// workaround is a NAKed IN in between.
 ///
 /// The driver triggers on any OUT packet of 4 + 8·N bytes (EP0 data stages included).
