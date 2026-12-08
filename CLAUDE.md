@@ -391,6 +391,17 @@ logs the speed at each bus reset); the examples use test IDs **c0de:cafe**.
   ping-pong ~12k round trips/s (83 us), 4095-byte echoes 7.1-7.2 MB/s each way; `usbreset` + pyusb `reset()` mid-run
   re-enumerate at high speed and keep working. Before the `done`/`armed` fix, ~12 000 transfers logged 41 spurious
   `Disabled` and once 1 wrong echo; after it, 0 and 0.
+- **Throughput, tried and not kept (7-8 Dec 2026):** `write` returning once armed, `read` re-arming right after the
+  copy, and `arm_in` running the handler only when an OUT interrupt is pending gave +5-15 % in `usb_loopback.py
+  stream` (OUT sink 11.3 -> 12.1 MB/s, both ways at once 11.2 + 10.3 -> 12.1 + 11.9, echo with queued transfers
+  7.4 -> 8.6; single-direction IN unchanged), but nothing measurable in a CAN gateway's latency-bound traffic, so
+  they were dropped. The biggest factor was the example itself: a `join` polls all its futures at every wake-up
+  (~3800 cycles per packet with six), hence the sink and source in tasks of their own (then ~20 MB/s each way, with
+  those changes). Per 512-byte IN packet at that rate (DWT): arming to the completion interrupt 2400 cycles (13 us:
+  host + ~8.5 us on the wire), handler 640, wake-up to `write` 380, copy into the USB RAM 835 (the USB RAM is slow:
+  ~6.5 cycles per word with `memcpy`, 8.5 with a volatile word loop), `arm_in` 390; the handler in RAM instead of
+  flash only saves ~120 cycles. Single buffered, the device's and the host's time add up: double buffering is the
+  lever if streaming ever matters.
 - **Suspend/resume (board):** with `power/control` = `auto` and a 1 s delay, the idle device suspends (`event:
   suspended` from embassy-usb's handler); opening it with pyusb resumes it without a bus reset; the full script
   passes after each resume, speed unchanged. Each power-up also logs suspended -> resumed (~360 ms) before the first
