@@ -46,6 +46,7 @@ Releases: `CHANGELOG.md` (`[Unreleased]` on top), package `include` list in `Car
 | `src/can.rs` | CAN: `Dependencies<'d, T>` (implements `mcan_core::Dependencies`; `mcan` is re-exported as `can::mcan`), sealed `Instance` (= `mcan_core::CanId` on `peripherals::CAN0/1`), `TxPin`/`RxPin`, `impl_can!`/`impl_can_pin!` (invoked in `chip.rs`) |
 | `src/can/driver.rs`, `src/can/frame.rs` | CAN driver: `Can<'d, T, M, C = DefaultCapacities>` (`new_blocking`, `new` + `InterruptHandler` with `embassy`), `split()` -> `Parts { tx, rx, tx_events, properties }`, `Config`/`BitTiming`/`DataPhase`/`Tdc`/`OperatingMode`, `Errors`/`BusState`; `Frame`/`Envelope`/`TxEvent` (see "CAN") |
 | `src/usb.rs`, `src/usb/driver.rs`, `src/usb/ram.rs`, `src/usb/pll.rs` | USB1 HS device (`embassy` only): `Driver::new(p.USB1, p.USBHSH, Irqs, usb::Config)` implements `embassy_usb_driver::Driver`; PHY/PLL bring-up, 48 MHz source (`usb::check_clocks`), USB RAM layout, errata (see "USB") |
+| `src/pwm.rs` | PWM on the SCTimer: `SctPwm::new(p.SCT0, pwm::Config { prescaler, period })`, `sct.channel(pin, duty)` -> `Channel` (`set_duty`, `embedded_hal::pwm::SetDutyCycle`), sealed `OutputPin`, `impl_sct_output_pin!` (invoked in `chip.rs`) (see "PWM") |
 | `src/eeprom.rs` | **read-only** EEPROM driver: `Eeprom::new(p.EEPROM)`, `read(offset, &mut [u8])`, `read_words(word, &mut [u32])`, `OutOfBounds` (see "EEPROM") |
 | `src/time_driver.rs` | `embassy-time` driver on a CTIMER (see "Time driver") |
 | `memory.x` | `BOOT_HEADER` 0x0..0x200, `FLASH` from 0x200 (512 KB in all; `build.rs` makes it 256 KB for the J256), RAM = SRAM0 + SRAM1 96 KB (see "Boot and memory"); ends with `INCLUDE lpc54616-boot.x` |
@@ -61,6 +62,7 @@ Releases: `CHANGELOG.md` (`[Unreleased]` on top), package `include` list in `Car
 | `examples/can_crosswire.rs` | CAN0 <-> CAN1 over the board's two ports wired together, both directions, TX events, no bus errors; ends "all passed" |
 | `examples/can_async.rs` | the driver: blocking internal loopback, async 48-frame bursts both ways with TX events, ACK errors to error passive against a bus-monitoring node, drop + rebuild, refused timings, prescaler timings with non-integer bit rates, one-shot, cancellation, bus-off and recovery; needs `defmt,embassy,time-driver-ctimer4`; ends "all passed" |
 | `examples/usb_loopback.rs` + `scripts/usb_loopback.py` | c0de:cafe vendor bulk loopback (0x01 -> 0x81, 0x82 always armed with a pattern, 0x02 sink and 0x83 source of 512-byte packets as tasks of their own; logs embassy-usb's bus events and the sink/source byte rates); host script (pyusb): info, echo, usb15, prearmed, speed, stream (on request: 64 KB transfers each way and both at once, echo with writer + reader threads); `USB15=off/hold/skip` env at build time picks the workaround mode |
+| `examples/pwm_led.rs` | the PWR LED breathes blue then red: SCT PWM on PIO1_26 (`SCT0_OUT3`), PIO1_12 as a GPIO picks the colour (red = inverted duty); default clocks, 1 kHz; a plain usage example, not a self-test |
 | `examples/eeprom_read.rs` | the whole EEPROM as words, as bytes at odd offsets, and after drop + rebuild, all equal; bounds; which pages hold data (not all 0x00/0xFF) and the first one's start; ends "all passed" whatever the EEPROM holds |
 
 Planned: a `testsuite/` workspace member with `embedded-test` on-device tests.
@@ -217,7 +219,8 @@ Details:
 | 8 | **can** (M_CAN) | `mcan` 0.7 + `mcan_core::Dependencies`, Bosch manual, PAC `can` | done, blocking + async, tested on the board (see "CAN") |
 | 9 | **usb** (USB1 HS, `embassy-usb-driver`) | `lpc55-hal` `drivers/usbd`, `lpc-usbd`, SDK `usb_device_lpcip3511.c` | done, tested on the board (see "USB") |
 | 10 | **eeprom** (read-only) | UM10912 ch. 47, data sheet table 23 | done, tested on the board (see "EEPROM") |
-| 11 | wwdt, sct pwm, spi/i2c | embassy-nxp lpc55 | as needed |
+| 11 | **pwm** (SCTimer) | embassy-nxp `src/pwm/lpc55.rs`, UM10912 ch. 16 | done, tested on the board (see "PWM") |
+| 12 | wwdt, ctimer pwm, spi/i2c | embassy-nxp lpc55 | as needed |
 
 ## GPIO
 
@@ -409,6 +412,41 @@ logs the speed at each bus reset); the examples use test IDs **c0de:cafe**.
 - **Unplug/replug:** the test board is bus-powered, so unplugging is a power cycle and the driver's VBUS-lost
   (DCON_C) path can't happen there. Cold boot from flash without the debugger: enumerates at 480M, script passes.
 - Not tested yet: Windows hosts, full-speed hubs (USB.6).
+
+## PWM
+
+`src/pwm.rs`, on `SCT0`. Shaped differently from embassy-nxp LPC55's `Pwm` (which keeps the period in a global,
+can't change it after the first output, and has per-output singletons): `SctPwm` owns `SCT0` and the period,
+`Channel<'a>` borrows it, so the SCT can't be clock-gated while a channel lives.
+- **Counter:** one unified 32-bit counter, `CONFIG.CLKMODE` = system clock (the AHB clock, 180 MHz on the board,
+  like the SDK's `kSCTIMER_System_ClockMode`; UM10912 16.3's 100 MHz limit is for the SCTCLKSEL/SCTCLKDIV clock,
+  which only reaches the SCT as input 7, UM10912 fig. 31; 180 MHz works on the board), `PRE_L` prescaler,
+  AUTOLIMIT_L with match 0 = `period - 1`, event 0 on match 0. State stays 0. CONFIG first, then CTRL (halted since reset; `clrctr` with the prescaler).
+- **Channels:** match/event 1 = 0 marks the period's first count; slots 2..=9 (so 8 channels at a time), one per
+  channel, on any of the 10 outputs (from the pin). Output set by event 1 (count 0), cleared by the slot's event at
+  count `duty`: high for counts 0..duty. Duty 0 = clear on the set's count with `RES` = clear (always low), full duty
+  = match `period`, past the limit (always high). `set_duty` writes `MATCHREL` only, loaded as the counter wraps to
+  0, so a new duty owns the whole next period. **First version's trap:** with the set at the period's *last* count
+  (event on match 0), a pulse started before the reload and ended after it, so 100 % -> 0 % gave one full-high
+  period and 0 % -> 100 % one low one (seen as LED flashes). `SctPwm::wait_for_period` (spin on EVFLAG of event 1)
+  lets a GPIO switch in step with a duty change (the LED colour pin). Creating or dropping a channel halts the
+  counter around the MATCH/OUTPUT writes (bus error otherwise). Drop: event off, output low, pin reset IOCON;
+  `SctPwm` drop: halt, reset, clock gate off. Atomics + critical sections, so `&SctPwm` is `Send`.
+- Pins: `SCT0_OUT0..9` from the pinctrl headers (27 on the 100-pin parts, + 17 `pins_180`, + 5 `pins_208`), all 49
+  checked by script against UM10912 tables 256 (type D) and 258 (type A: its first column is FUNC 0, so SCT0_OUT is
+  FUNC 4 there, as in the headers). On the test board: PWR B = PIO1_26 (`OUT3`), CAN1 A = PIO1_24
+  (`OUT1`), SYS B = PIO1_23 (`OUT0`); CAN2's pins have no SCT output. One PWM pin per anti-parallel LED is enough:
+  the other pin as GPIO picks the colour (red takes the inverted duty).
+- **Board test** (a self-test version of `pwm_led`, before it became a plain example) at 180 MHz, 20 kHz
+  (`Config::for_frequency(20_000)` = 9000 ticks): the pin read through `GPIO.b(n)` (works while the SCT drives it)
+  was high 0/1000 and 1000/1000 of 100 000 samples at 0 and 100 %, within 1/1000 at 2, 25, 50, 75 %; drop left IOCON
+  `0x320` and the SCT clock off. `cortex_m::asm::delay` runs slower than its count from flash at 180 MHz (a 400 ms
+  step took over 1 s). After the period-start change (a temporary test, FRO 12 MHz, 1 kHz): 0/1000 and 1000/1000
+  exact, 1, 20, 250, 500, 750, 999 exact to 1/1000; 20 rounds of 100 % -> 0 %, 0 % -> 100 % and 0.5 % -> 0 %,
+  sampled for ~2.5 periods right after `wait_for_period`: no wrong level. The current `pwm_led` (FRO 12 MHz, 1 kHz,
+  12 000 steps) runs on the board without flashes. Its peak looks dimmer than full, but isn't: next to it, the CAN1
+  LED through a channel at full brightness and the CAN2 LED from plain GPIOs (both blue) look the same as the peak;
+  the peak only lasts ~300 ms after a dim ramp.
 
 ## EEPROM
 

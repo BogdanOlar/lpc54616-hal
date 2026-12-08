@@ -27,6 +27,7 @@ pub mod clocks;
 pub mod config;
 pub mod eeprom;
 pub mod gpio;
+pub mod pwm;
 #[cfg(feature = "sram-all")]
 mod sram;
 #[cfg(feature = "embassy")]

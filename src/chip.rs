@@ -153,7 +153,7 @@ impl_usb!(USB1, USBHSD, USBHSH, USB1);
 impl_can!(CAN0, 0, CAN0_IRQ0, CAN0_IRQ1);
 impl_can!(CAN1, 1, CAN1_IRQ0, CAN1_IRQ1);
 
-// CAN pins and their IOCON functions (Zephyr's `LPC54616J512BD208-pinctrl.h` etc., checked against UM10912 tables 256 to 258).
+// CAN pins and their IOCON functions (UM10912 tables 256 to 258).
 impl_can_pin!(PIO0_4, CAN0, Rx, Alt1);
 impl_can_pin!(PIO0_5, CAN0, Tx, Alt1);
 impl_can_pin!(PIO1_2, CAN0, Tx, Alt1);
@@ -170,6 +170,79 @@ impl_can_pin!(PIO1_18, CAN1, Rx, Alt5);
 impl_can_pin!(PIO4_17, CAN1, Tx, Alt2);
 #[cfg(pins_208)]
 impl_can_pin!(PIO4_18, CAN1, Rx, Alt2);
+
+// SCT0 outputs and their IOCON functions (`pwm.rs`; UM10912 tables 256 and 258).
+impl_sct_output_pin!(PIO0_2, 0, Alt3);
+impl_sct_output_pin!(PIO0_3, 1, Alt3);
+impl_sct_output_pin!(PIO0_15, 2, Alt4);
+impl_sct_output_pin!(PIO0_17, 0, Alt4);
+impl_sct_output_pin!(PIO0_18, 1, Alt4);
+impl_sct_output_pin!(PIO0_19, 2, Alt4);
+impl_sct_output_pin!(PIO0_22, 3, Alt4);
+impl_sct_output_pin!(PIO0_23, 4, Alt4);
+impl_sct_output_pin!(PIO0_26, 5, Alt4);
+impl_sct_output_pin!(PIO0_27, 6, Alt4);
+impl_sct_output_pin!(PIO0_28, 7, Alt4);
+impl_sct_output_pin!(PIO0_29, 8, Alt4);
+impl_sct_output_pin!(PIO0_30, 9, Alt4);
+impl_sct_output_pin!(PIO0_31, 3, Alt4);
+impl_sct_output_pin!(PIO1_3, 4, Alt4);
+impl_sct_output_pin!(PIO1_4, 0, Alt4);
+impl_sct_output_pin!(PIO1_8, 1, Alt4);
+impl_sct_output_pin!(PIO1_9, 2, Alt4);
+impl_sct_output_pin!(PIO1_10, 3, Alt4);
+impl_sct_output_pin!(PIO1_17, 4, Alt4);
+impl_sct_output_pin!(PIO1_18, 5, Alt4);
+impl_sct_output_pin!(PIO1_19, 7, Alt2);
+impl_sct_output_pin!(PIO1_23, 0, Alt2);
+impl_sct_output_pin!(PIO1_24, 1, Alt2);
+impl_sct_output_pin!(PIO1_25, 2, Alt2);
+impl_sct_output_pin!(PIO1_26, 3, Alt2);
+impl_sct_output_pin!(PIO1_31, 6, Alt4);
+#[cfg(pins_180)]
+impl_sct_output_pin!(PIO2_2, 6, Alt3);
+#[cfg(pins_180)]
+impl_sct_output_pin!(PIO2_22, 7, Alt2);
+#[cfg(pins_180)]
+impl_sct_output_pin!(PIO2_23, 8, Alt2);
+#[cfg(pins_180)]
+impl_sct_output_pin!(PIO2_24, 9, Alt2);
+#[cfg(pins_180)]
+impl_sct_output_pin!(PIO3_10, 3, Alt1);
+#[cfg(pins_180)]
+impl_sct_output_pin!(PIO3_12, 8, Alt1);
+#[cfg(pins_180)]
+impl_sct_output_pin!(PIO3_13, 9, Alt1);
+#[cfg(pins_180)]
+impl_sct_output_pin!(PIO3_14, 4, Alt1);
+#[cfg(pins_180)]
+impl_sct_output_pin!(PIO3_18, 5, Alt5);
+#[cfg(pins_180)]
+impl_sct_output_pin!(PIO3_19, 6, Alt5);
+#[cfg(pins_180)]
+impl_sct_output_pin!(PIO3_20, 7, Alt5);
+#[cfg(pins_180)]
+impl_sct_output_pin!(PIO3_26, 0, Alt2);
+#[cfg(pins_180)]
+impl_sct_output_pin!(PIO3_27, 1, Alt2);
+#[cfg(pins_180)]
+impl_sct_output_pin!(PIO3_28, 2, Alt2);
+#[cfg(pins_180)]
+impl_sct_output_pin!(PIO3_29, 3, Alt2);
+#[cfg(pins_180)]
+impl_sct_output_pin!(PIO3_30, 4, Alt2);
+#[cfg(pins_180)]
+impl_sct_output_pin!(PIO3_31, 5, Alt2);
+#[cfg(pins_208)]
+impl_sct_output_pin!(PIO5_6, 5, Alt4);
+#[cfg(pins_208)]
+impl_sct_output_pin!(PIO5_7, 6, Alt4);
+#[cfg(pins_208)]
+impl_sct_output_pin!(PIO5_8, 7, Alt4);
+#[cfg(pins_208)]
+impl_sct_output_pin!(PIO5_9, 8, Alt4);
+#[cfg(pins_208)]
+impl_sct_output_pin!(PIO5_10, 9, Alt4);
 
 // GPIO pins (`gpio.rs`).
 impl_pin!(PIO0_0, 0, 0);
