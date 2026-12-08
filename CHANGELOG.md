@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## v0.1.2 - 2026-12-08
+
 * PWM on the SCTimer (`pwm` module): `Pwm` (one period, from the AHB clock with a prescaler, or
   `Config::for_frequency`) hands out up to 8 `Channel`s on any of the 10 SCT outputs, with glitch-free 0 % and
   100 %, duty changes at the next period, and `embedded_hal::pwm::SetDutyCycle`. Blocking (`Pwm::new_blocking`)

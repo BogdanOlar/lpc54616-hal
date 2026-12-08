@@ -1,6 +1,6 @@
 [package]
 name = "lpc54616-hal"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 authors = ["Bogdan Olar <olar.bogdan.dev@gmail.com>"]
 description = "Hardware abstraction layer for the NXP LPC54616: blocking drivers, plus async drivers for Embassy"
