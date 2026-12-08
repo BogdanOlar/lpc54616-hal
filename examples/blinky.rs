@@ -3,6 +3,11 @@
 //! Runs on the FRO 12 MHz the boot ROM leaves as main clock; the delay counts CPU cycles.
 //!
 //! `cargo run --release --example blinky`
+//!
+//! **Check your board first.** Written for the Waveshare USB-CAN-FD-B (LPC54616J512BD100), whose PWR LED sits
+//! between PIO1_12 and PIO1_26. On another board these pins may be wired to something else: check its schematic and
+//! change the pins to an LED of yours (or remove them) before running this, since driving a pin that something else
+//! also drives can damage the board.
 
 #![no_std]
 #![no_main]

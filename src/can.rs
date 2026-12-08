@@ -36,7 +36,6 @@
 //!
 //! For direct use of `mcan`, [`Dependencies`] is the [`mcan::core::Dependencies`] implementation the driver itself
 //! uses: the CAN clock (`CANnCLKDIV`), the clock gate and reset, the pins, and the message RAM base address (`MRBA`).
-//! The `can_loopback` and `can_crosswire` examples use it that way.
 //!
 //! # CAN clock
 //!

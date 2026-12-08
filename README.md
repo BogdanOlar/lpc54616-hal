@@ -72,24 +72,25 @@ crate's `memory.x` uses 96 KB (all the LPC54616J256ET180 has: it lacks SRAM2/3).
 
 ## Examples
 
-The examples target the Waveshare USB-CAN-FD-B board (LPC54616J512BD100, 12 MHz crystal) and flash with
+The examples are written for the Waveshare USB-CAN-FD-B board (LPC54616J512BD100, 12 MHz crystal) and flash with
 [probe-rs](https://probe.rs) (`.cargo/config.toml` in the repository):
 
 ```sh
 cargo run --release --example blinky
-cargo run --release --example gpio_test
 cargo run --release --example embassy_blinky --features embassy,time-driver-ctimer0
 cargo run --release --example clocks_pll --features embassy,time-driver-ctimer4
 cargo run --release --example can_loopback
-cargo run --release --example can_async --features defmt,embassy,time-driver-ctimer4
 cargo run --release --example usb_loopback --features defmt,embassy,time-driver-ctimer4
 cargo run --release --example eeprom_read
 cargo run --release --example pwm_led
 cargo run --release --example pwm_leds
 ```
 
-`can_crosswire` needs the board's two CAN ports wired together; `usb_loopback` comes with a host-side test,
-`scripts/usb_loopback.py` (pyusb).
+**Check your board before running one.** The examples drive that board's LED pins (PIO1_12, PIO1_26) and CAN pins
+(PIO1_2, PIO1_3), and assume its 12 MHz crystal. On another board these pins may be wired to something else: check
+its schematic and adapt the example (pins, crystal frequency) first. Each example's header says what it uses.
+
+`usb_loopback` comes with a host-side test, `scripts/usb_loopback.py` (pyusb).
 
 ## Documentation
 

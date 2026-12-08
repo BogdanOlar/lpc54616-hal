@@ -6,6 +6,11 @@
 //! CTIMER4 sits on the async APB bridge, clocked by the FRO 12 MHz, so it is independent of the PLL: if the PLL
 //! runs at 180 MHz, the CPU cycle counter (DWT) counts 180 cycles per time-driver microsecond, to within the FRO's
 //! accuracy (±1 %).
+//!
+//! **Check your board first.** Written for the Waveshare USB-CAN-FD-B (LPC54616J512BD100), with a 12 MHz crystal and
+//! its PWR LED between PIO1_12 and PIO1_26. On another board, check its schematic: set `ClkIn::Crystal` to your
+//! crystal's frequency, and change the pins to an LED of yours (or remove them) before running this, since driving
+//! a pin that something else also drives can damage the board.
 
 #![no_std]
 #![no_main]

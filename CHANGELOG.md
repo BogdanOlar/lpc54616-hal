@@ -10,6 +10,10 @@
   makes several channels' new duty cycles start in the same period. Examples: `pwm_led`, an LED breathes;
   `pwm_leds`, a two-colour LED breathes in both colours, switching its GPIO in step with the PWM
   (`blocking_wait_for_period`).
+* Examples: the self-tests are gone (`gpio_test`, `can_crosswire`, `can_async`, `time_driver_wrap`, and the old
+  `can_loopback` and `eeprom_read`): they drive pins and the CAN bus of the board they were written for, which could
+  damage another board. `can_loopback` (a classic and an FD frame through internal loopback) and `eeprom_read` are
+  now short usage examples. Every example says which pins and crystal it assumes: check your board first.
 * Examples: `usb_loopback` has a sink (`0x02`) and a source (`0x83`) for throughput, each in its own task;
   `scripts/usb_loopback.py stream` measures them.
 

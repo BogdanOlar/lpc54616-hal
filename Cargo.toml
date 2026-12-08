@@ -144,29 +144,10 @@ name = "embassy_blinky"
 required-features = ["embassy", "_time-driver"]
 
 [[example]]
-name = "time_driver_wrap"
-required-features = ["embassy", "time-driver-ctimer4"]
-
-[[example]]
 name = "clocks_pll"
 required-features = ["embassy", "time-driver-ctimer4"]
-
-[[example]]
-name = "gpio_test"
-
-[[example]]
-name = "can_loopback"
-
-[[example]]
-name = "can_crosswire"
-
-[[example]]
-name = "can_async"
-required-features = ["defmt", "embassy", "time-driver-ctimer4"]
 
 [[example]]
 name = "usb_loopback"
 required-features = ["defmt", "embassy", "time-driver-ctimer4"]
 
-[[example]]
-name = "eeprom_read"

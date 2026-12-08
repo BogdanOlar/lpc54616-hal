@@ -53,20 +53,24 @@ Releases: `CHANGELOG.md` (`[Unreleased]` on top), package `include` list in `Car
 | `lpc54616-boot.x` | **the boot header, built by the linker**: vector checksum + ECRP = 0xFFFFFFFF (see "Boot and memory") |
 | `build.rs` | **chip selection** (the `CHIPS` table: exactly one chip feature; cfgs `pins_180` = TFBGA180 pins, also on the LQFP208, `pins_208` = the LQFP208's extra pins, `flexcomm9`; `sram-all` refused on the J256); `lpc54616-boot.x` always on the link path (also for dependents); `memory.x` on the **examples'** link path, and on dependents' only with feature `memory-x`. `-Tlink.x -Tdefmt.x --nmagic` for examples only. |
 | `.cargo/config.toml` | target thumbv7em-none-eabihf, runner `probe-rs run --chip LPC54616J512BD100` (no post-processing) |
-| `examples/blinky.rs` | PWR LED blink with `gpio::Output`, blocking, defmt-rtt; no features needed. Examples use the HAL's drivers, not raw PAC writes; the self-tests read registers to check a driver, and write them only where a test can't be set up otherwise. |
+| `examples/blinky.rs` | PWR LED blink with `gpio::Output`, blocking, defmt-rtt; no features needed. Examples use the HAL's drivers, not raw PAC writes. |
 | `examples/embassy_blinky.rs` | any `time-driver-*`: a 500 ms timer measured by the driver and by the DWT cycle counter |
-| `examples/time_driver_wrap.rs` | `time-driver-ctimer4`: timers across the half-lap and wrap, `now()` monotonic |
 | `examples/clocks_pll.rs` | 12 MHz crystal -> 180 MHz, DWT against the time driver; compile-time `validate()` |
-| `examples/gpio_test.rs` | GPIO self-test on the bare legs PIO0_29/30 (pulls, push-pull, open-drain, Flex, reset on drop); ends "all passed" |
-| `examples/can_loopback.rs` | both instances in internal loopback (TEST.LBCK + CCCR.MON: nothing on the bus), classic + FD + BRS frames; ends "all passed" |
-| `examples/can_crosswire.rs` | CAN0 <-> CAN1 over the board's two ports wired together, both directions, TX events, no bus errors; ends "all passed" |
-| `examples/can_async.rs` | the driver: blocking internal loopback, async 48-frame bursts both ways with TX events, ACK errors to error passive against a bus-monitoring node, drop + rebuild, refused timings, prescaler timings with non-integer bit rates, one-shot, cancellation, bus-off and recovery; needs `defmt,embassy,time-driver-ctimer4`; ends "all passed" |
+| `examples/can_loopback.rs` | blocking CAN0 on PIO1_2/PIO1_3 in internal loopback (nothing on the bus), one classic + one FD/BRS frame; default clocks (12 MHz CAN clock, 500k/2M); no features (logs fields: the HAL's `Format` impls need its `defmt` feature) |
 | `examples/usb_loopback.rs` + `scripts/usb_loopback.py` | c0de:cafe vendor bulk loopback (0x01 -> 0x81, 0x82 always armed with a pattern, 0x02 sink and 0x83 source of 512-byte packets as tasks of their own; logs embassy-usb's bus events and the sink/source byte rates); host script (pyusb): info, echo, usb15, prearmed, speed, stream (on request: 64 KB transfers each way and both at once, echo with writer + reader threads); `USB15=off/hold/skip` env at build time picks the workaround mode |
+| `examples/eeprom_read.rs` | 16 bytes and 4 words from offset 0, an out-of-bounds read; no pins, any board |
 | `examples/pwm_led.rs` | the PWR LED breathes blue: SCT PWM on PIO1_26 (`SCT0_OUT3`), PIO1_12 held low as a GPIO (picks blue); default clocks, 1 kHz; a plain usage example (one colour, to stay short), not a self-test |
 | `examples/pwm_leds.rs` | the PWR LED breathes blue then red: PIO1_12 as a GPIO picks the colour (red = inverted duty); shows `Pwm::blocking_wait_for_period`, switching a GPIO in step with a duty change (the colour switch flashes without it) |
-| `examples/eeprom_read.rs` | the whole EEPROM as words, as bytes at odd offsets, and after drop + rebuild, all equal; bounds; which pages hold data (not all 0x00/0xFF) and the first one's start; ends "all passed" whatever the EEPROM holds |
 
-Planned: a `testsuite/` workspace member with `embedded-test` on-device tests.
+**No self-tests or on-device test suite in the repo** (user's decision, 8 Dec 2026): they drive pins and the CAN
+bus of the test board, which could damage another LPC54616 board (e.g. PIO0_29/30, bare legs here, are Flexcomm 0,
+the usual debug UART).
+The self-test examples (`gpio_test`, `can_loopback`, `can_crosswire`, `can_async`, `eeprom_read`,
+`time_driver_wrap`) were deleted after commit `2d8b5a9` (`pwm_test` never got committed; `can_loopback` and
+`eeprom_read` came back as short usage examples); the "Board test" notes below name them,
+`git show 2d8b5a9:examples/<name>.rs` brings one back for a local run. **Every example's header has a
+"Check your board first" paragraph** naming the pins and crystal it assumes; keep that in new examples, and keep
+examples to plain usage (no self-tests).
 
 ## Workflow
 
@@ -158,7 +162,7 @@ The examples run on it:
 | Crystal | 12 MHz on XTALIN/XTALOUT (SYSOSC, FREQRANGE 1–20 MHz) |
 | LEDs | four, each a red and a blue LED in anti-parallel between two GPIOs: A high and B low = red, A low and B high = blue, both low = off. PWR: A PIO1_12, B PIO1_26; CAN1: A PIO1_24, B PIO0_7; CAN2: A PIO0_8 (also SWO, so no SWO trace), B PIO1_29; SYS: A PIO1_22, B PIO1_23. The examples light PWR red with two `Output`s (PIO1_12, PIO1_26 low); the other LEDs' pins keep their reset pull-ups (both high = off; not yet checked on the board). |
 | PIO1_5, PIO1_6 | not LEDs, use unknown; the examples leave them alone |
-| Bare legs | PIO0_29, PIO0_30 (FLEXCOMM0 RXD/TXD), used by `gpio_test` |
+| Bare legs | PIO0_29, PIO0_30 (FLEXCOMM0 RXD/TXD), used by the old `gpio_test` |
 | CAN "CAN1" | M_CAN0: TD PIO1_2, RD PIO1_3 (TJA1042, STB tied low) |
 | CAN "CAN2" | M_CAN1: TD PIO0_1, RD PIO0_0 |
 | USB | USB1 high-speed device on the USB-B socket (dedicated pins); bus-powered |

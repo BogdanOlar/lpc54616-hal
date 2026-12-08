@@ -17,6 +17,10 @@
 //! The USB.15 mode is chosen at build time with the `USB15` environment variable: `off`, `hold`, `skip` (default:
 //! the driver's default, `HoldAndSkip`). The device logs the driver's USB.15 counters when they change, and the bus
 //! events embassy-usb hands to its handlers (reset, address, configured, suspend/resume).
+//!
+//! **Check your board first.** Written for the Waveshare USB-CAN-FD-B (LPC54616J512BD100) with its 12 MHz crystal.
+//! On another board, check its schematic and set `ClkIn::Crystal` to your crystal's frequency (or use
+//! `ClkIn::External` or `PllSource::Fro12M`).
 
 #![no_std]
 #![no_main]
